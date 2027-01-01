@@ -55,6 +55,8 @@ function usePersistentState(key, initial) {
 const DarkCtx = createContext({ dark: false, toggle: () => {} });
 const LangCtx = createContext({ lang: "pt", t: k => k });
 // Blocks and admin status of the signed-in user (migration 0019)
+// openCall({kind, id, title, audioOnly}) — see VideoCall. Resolves to true once the room is open.
+const CallCtx = createContext(async () => false);
 const ModCtx = createContext({ isAdmin: false, blockedIds: [], blockUser: async () => false, reloadBlocks: async () => {} });
 function useLang() { return useContext(LangCtx); }
 
@@ -1515,8 +1517,13 @@ function Home({ C, t, isMobile, setMainTab, me }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // COMMUNITY (Mensagens + Grupos + Reuniões)
 // ══════════════════════════════════════════════════════════════════════════════
+const CALL_INVITES = ["📹 Videochamada iniciada", "📞 Chamada de voz iniciada"];
+const CALL_INVITE_MS = 30*60*1000;
+const isCallInvite = (m) => CALL_INVITES.includes(m.text);
 function Community({ C, t, isMobile, me }) {
   const { blockedIds } = useContext(ModCtx);
+  const openCall = useContext(CallCtx);
+  const [calling, setCalling] = useState(""); // which call button is busy
   const [sub, setSub] = useState("messages");
   const [sel, setSel] = useState(null);
   const [input, setInput] = useState("");
@@ -1528,7 +1535,6 @@ function Community({ C, t, isMobile, me }) {
   const [newDmSearch, setNewDmSearch] = useState("");
   const [newDmResults, setNewDmResults] = useState([]);
   const [newDmLoading, setNewDmLoading] = useState(false);
-  const [call, setCall] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [previewImg, setPreviewImg] = useState(null);
   const [msgSearch, setMsgSearch] = useState("");
@@ -1553,9 +1559,14 @@ function Community({ C, t, isMobile, me }) {
   const [meetingsLoading, setMeetingsLoading] = useState(true);
   const toggleMember = (id, list, setList) =>
     setList(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev,id]);
-  const [videoRoomUrl, setVideoRoomUrl] = useState(null);
   const [meetingDetail, setMeetingDetail] = useState(null);
-  const openRoom = (url) => { setVideoRoomUrl(url); window.open(url, "_blank", "noopener"); };
+  const enterRoom = async (key, room) => {
+    setCalling(key);
+    const opened = await openCall(room);
+    setCalling("");
+    return opened;
+  };
+  const enterMeeting = (m) => enterRoom(m.id, { kind:"meeting", id:m.id, title:m.title });
   const [comFb, triggerComFb] = useFeedback();
   const showList = !isMobile || !sel;
   const showChat = !isMobile || sel;
@@ -1575,6 +1586,7 @@ function Community({ C, t, isMobile, me }) {
     fileName: m.attachment_name || undefined,
     previewUrl: m.attachment_url || undefined,
     time: timeAgo(m.created_at),
+    createdAt: new Date(m.created_at).getTime(),
   });
 
   // Loads both 1:1 conversations and group threads in one pass — they're
@@ -1789,19 +1801,19 @@ function Community({ C, t, isMobile, me }) {
     setGroups(prev=>prev.map(g=>g.id===id?{...g,...patch}:g));
   };
 
-  // "Vídeo" in a chat: create a room, post its link in the conversation and open it.
-  const startVideoCall = async () => {
+  // Each conversation has its own room. Whoever opens it first leaves an
+  // invitation in the chat; the others join from it or from the same buttons.
+  const startCall = async (audioOnly) => {
     if(!sel) return;
-    const url = roomUrlFor(`vetconnect-${randomRoomId()}`);
-    const text = `📹 Videochamada: ${url}`;
-    const tempId = `tmp-${Date.now()}`;
-    setMessages(c=>[...c,{id:tempId,authorId:me.id,from:"me",text,time:now()}]);
-    const { data, error } = await supabase.from("messages").insert({ conversation_id: sel.id, author_id: me.id, text }).select().single();
-    if(error){ console.error(error); setMessages(c=>c.filter(m=>m.id!==tempId)); return; }
-    setMessages(prev=>prev.map(m=>m.id===tempId?{...m,id:data.id}:m));
-    updateThreadPreview(sel.id, { last:text, time:"agora" });
-    openRoom(url);
-    triggerComFb("videocall");
+    const conv = sel;
+    const invited = messages.some(m=>isCallInvite(m)&&Date.now()-m.createdAt<CALL_INVITE_MS);
+    const opened = await enterRoom(audioOnly?"audio":"video", { kind:"conversation", id:conv.id, title:conv.isGroup?conv.name:conv.user.name, audioOnly });
+    if(!opened||invited) return;
+    const text = audioOnly ? CALL_INVITES[1] : CALL_INVITES[0];
+    const { data, error } = await supabase.from("messages").insert({ conversation_id: conv.id, author_id: me.id, text }).select().single();
+    if(error){ console.error(error); return; }
+    setMessages(prev=>[...prev, mapMessageRow(data)]);
+    updateThreadPreview(conv.id, { last:text, time:"agora" });
   };
 
   const sendMsg = async () => {
@@ -1909,7 +1921,10 @@ function Community({ C, t, isMobile, me }) {
     }
     return (
       <div style={{...base,padding:"9px 13px",background:me?C.teal:C.bg,color:me?"#fff":C.text}}>
-        <div style={{lineHeight:1.5}}>{m.text}</div>
+        <div style={{lineHeight:1.5,overflowWrap:"anywhere"}}>{m.text}</div>
+        {isCallInvite(m)&&Date.now()-m.createdAt<CALL_INVITE_MS&&(
+          <button onClick={()=>startCall(m.text===CALL_INVITES[1])} disabled={!!calling} style={{...btn(C,"primary",true),background:C.emerald,marginTop:6}}>{calling?"A entrar…":"Entrar"}</button>
+        )}
         <div style={{fontSize:10,opacity:0.6,marginTop:3,textAlign:"right"}}>{m.time}</div>
       </div>
     );
@@ -2075,28 +2090,14 @@ function Community({ C, t, isMobile, me }) {
                     {sel.isGroup?`${sel.members} membros`:(sel.user.online?t("online"):t("offline"))}
                   </div>
                 </div>
-                <button onClick={()=>setCall(!call)} style={{...btn(C,call?"danger":"outline",true),fontSize:11}}><Icon d={ic.phone} size={13}/>{!isMobile&&(call?"Terminar":"Chamar")}</button>
-                <button onClick={startVideoCall} aria-label="Iniciar videochamada"
-                  style={{...btn(C,comFb==="videocall"?"primary":"outline",true),fontSize:11}}>
-                  <Icon d={ic.cam} size={13} color={comFb==="videocall"?"#fff":C.teal}/>{!isMobile&&(comFb==="videocall"?" A ligar…":"Vídeo")}
+                <button onClick={()=>startCall(true)} disabled={!!calling} aria-label="Iniciar chamada de voz" style={{...btn(C,"outline",true),fontSize:11,opacity:calling?0.5:1}}>
+                  <Icon d={ic.phone} size={13}/>{!isMobile&&(calling==="audio"?"A ligar…":"Chamar")}
+                </button>
+                <button onClick={()=>startCall(false)} disabled={!!calling} aria-label="Iniciar videochamada" style={{...btn(C,"outline",true),fontSize:11,opacity:calling?0.5:1}}>
+                  <Icon d={ic.cam} size={13} color={C.teal}/>{!isMobile&&(calling==="video"?"A ligar…":"Vídeo")}
                 </button>
                 {!sel.isGroup&&sel.user.id&&<ContentMenu C={C} type="profile" id={sel.user.id} userId={sel.user.id} userName={sel.user.name}/>}
               </div>
-              {call&&(
-                <div style={{background:C.night,padding:"22px 20px",display:"flex",flexDirection:"column",alignItems:"center",gap:12,flexShrink:0}}>
-                  <div style={ava(C,60,true)}>{sel.isGroup?sel.avatar:sel.user.avatar}</div>
-                  <div style={{color:"#fff",fontWeight:700,fontSize:14}}>{sel.isGroup?sel.name:sel.user.name}</div>
-                  <div style={{color:C.mist,fontSize:12}}>Em chamada · 00:32</div>
-                  <div style={{display:"flex",gap:14}}>
-                    {[ic.mic,ic.cam,ic.phone].map((ico,i)=>(
-                      <button key={i} onClick={i===2?()=>setCall(false):undefined}
-                        style={{width:44,height:44,borderRadius:"50%",background:i===2?C.rose:"rgba(255,255,255,0.15)",border:"none",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>
-                        <Icon d={ico} size={18} color="#fff"/>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
               <div style={{flex:1,overflowY:"auto",padding:isMobile?"12px 10px":"14px 18px",display:"flex",flexDirection:"column",gap:8}}>
                 {messagesLoading&&<div style={{textAlign:"center",color:C.sub,fontSize:12}}>A carregar mensagens…</div>}
                 {!messagesLoading&&messages.length===0&&<div style={{textAlign:"center",color:C.sub,fontSize:12}}>Ainda sem mensagens — diga olá 👋</div>}
@@ -2223,8 +2224,8 @@ function Community({ C, t, isMobile, me }) {
                 </div>
                 <div style={{display:"flex",gap:6,flexDirection:isMobile?"column":"row",flexShrink:0}}>
                   <button onClick={()=>setMeetingDetail(m)} style={btn(C,"outline",true)}>Detalhes</button>
-                  <button onClick={()=>{openRoom(roomUrlFor(`vetconnect-${m.id}`));triggerComFb("enter_"+m.id);}} style={{...btn(C,"primary",true),background:C.emerald}}>
-                    {comFb===("enter_"+m.id)?"🟢 A entrar…":"Entrar"}
+                  <button onClick={()=>enterMeeting(m)} disabled={!!calling} style={{...btn(C,"primary",true),background:C.emerald,opacity:calling?0.6:1}}>
+                    {calling===m.id?"A entrar…":"Entrar"}
                   </button>
                 </div>
               </div>
@@ -2250,28 +2251,17 @@ function Community({ C, t, isMobile, me }) {
                   </div>
                   <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:6}}>
                     <button onClick={()=>setMeetingDetail(null)} style={btn(C,"outline",true)}>Fechar</button>
-                    <button onClick={()=>{openRoom(roomUrlFor(`vetconnect-${meetingDetail.id}`));setMeetingDetail(null);}} style={{...btn(C,"primary",true),background:C.emerald}}>Entrar na sala</button>
+                    <button onClick={()=>{enterMeeting(meetingDetail);setMeetingDetail(null);}} style={{...btn(C,"primary",true),background:C.emerald}}>Entrar na sala</button>
                   </div>
                 </div>
               </div>
             </div>
           )}
-          {videoRoomUrl&&(
-            <div style={{...card(C),background:C.emerald+"15",border:`1.5px solid ${C.emerald}`,marginBottom:14}}>
-              <div style={{fontWeight:700,fontSize:13,color:C.emerald,marginBottom:6}}>🟢 Sala de videochamada criada</div>
-              <div style={{fontSize:12,color:C.sub,marginBottom:10}}>{videoRoomUrl}</div>
-              <div style={{display:"flex",gap:8}}>
-                <button onClick={()=>navigator.clipboard?.writeText(videoRoomUrl).then(()=>triggerComFb("copy_link"))}
-                  style={{...btn(C,"outline",true),fontSize:11}}>{comFb==="copy_link"?"✓ Copiado!":"📋 Copiar link"}</button>
-                <button onClick={()=>setVideoRoomUrl(null)} style={{...btn(C,"outline",true),fontSize:11}}>Fechar</button>
-              </div>
-            </div>
-          )}
           <div style={{...card(C),background:"linear-gradient(135deg,#0F1923,#1C2B35)",color:"#fff"}}>
             <div style={{fontWeight:700,fontSize:15,marginBottom:6}}>🎥 Videochamada Rápida</div>
-            <div style={{fontSize:12,opacity:0.7,marginBottom:14}}>Sala instantânea — partilhe o link com colegas</div>
+            <div style={{fontSize:12,opacity:0.7,marginBottom:14}}>Sala instantânea — copie o link na chamada e envie-o a colegas com conta VetConnect</div>
             <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-              <button onClick={()=>{openRoom(roomUrlFor(`vetconnect-${randomRoomId()}`));setSub("meetings");}}
+              <button onClick={()=>enterRoom("quick", { kind:"quick", id:crypto.randomUUID(), title:"Videochamada rápida" })} disabled={!!calling}
                 style={{background:C.teal,color:"#fff",border:"none",borderRadius:8,padding:"9px 16px",fontSize:12,fontWeight:600,cursor:"pointer"}}>{"📹 "+t("video_call")}</button>
               <button onClick={()=>setNewMeetingOpen(true)}
                 style={{background:"rgba(255,255,255,0.12)",color:"#fff",border:"none",borderRadius:8,padding:"9px 16px",fontSize:12,cursor:"pointer"}}>{"📅 "+t("schedule")}</button>
@@ -5492,13 +5482,54 @@ function Profile({ C, t, isMobile, me, profileLoaded, onProfileSaved }) {
 // MAIN APP
 // ══════════════════════════════════════════════════════════════════════════════
 // ── Definições ────────────────────────────────────────────────────────────────
-// Video rooms use the public Jitsi Meet instance, so no account or API key is needed.
-// Anyone with the link can join; room names are random UUIDs so they cannot be guessed.
-const VIDEO_BASE = "https://meet.jit.si";
-const randomRoomId = () => (typeof crypto !== "undefined" && crypto.randomUUID)
-  ? crypto.randomUUID()
-  : Date.now().toString(36) + Math.random().toString(36).slice(2);
-const roomUrlFor = (name) => `${VIDEO_BASE}/${name}`;
+// ── Video calls (Daily) ───────────────────────────────────────────────────────
+// Rooms are private: /api/video-room checks access and returns {url, token}.
+// A quick room is opened by its link (?sala=<uuid>) by anyone signed in.
+const ROOM_PARAM = "sala";
+const quickRoomLink = (id) => `${window.location.origin}/?${ROOM_PARAM}=${id}`;
+const INITIAL_ROOM = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get(ROOM_PARAM) : null;
+const CALL_LANGS = ["de","en","es","fr","it","nl","pl","pt","ru"]; // app languages Daily also has
+
+function VideoCall({ C, room, lang, onClose }) {
+  const boxRef = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let cancelled = false, frame = null;
+    (async () => {
+      try {
+        const { default: Daily } = await import("@daily-co/daily-js");
+        if(cancelled) return;
+        frame = Daily.createFrame(boxRef.current, {
+          showLeaveButton: true, lang: CALL_LANGS.includes(lang) ? lang : "en",
+          iframeStyle: { width:"100%", height:"100%", border:0 },
+        });
+        frame.on("left-meeting", () => { if(!cancelled) closeRef.current(); });
+        frame.on("error", e => { if(!cancelled) setError(e?.errorMsg || "A chamada foi interrompida."); });
+        await frame.join({ url: room.url, token: room.token });
+      } catch(err) {
+        console.error(err);
+        if(!cancelled) setError("Não foi possível entrar na chamada. Verifique a ligação à internet.");
+      }
+    })();
+    return () => { cancelled = true; frame?.destroy(); };
+  }, [room.url, room.token]);
+
+  return (
+    <div role="dialog" aria-modal="true" aria-label={room.title} style={{position:"fixed",inset:0,zIndex:900,background:"#0F1923",display:"flex",flexDirection:"column"}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,padding:"8px 14px",color:"#fff",flexShrink:0}}>
+        <div style={{flex:1,minWidth:0,fontWeight:700,fontSize:13,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{room.title}</div>
+        {room.kind==="quick"&&<button onClick={()=>navigator.clipboard?.writeText(quickRoomLink(room.id)).then(()=>setCopied(true))}
+          style={{background:"rgba(255,255,255,0.12)",color:"#fff",border:"none",borderRadius:8,padding:"7px 12px",fontSize:12,cursor:"pointer"}}>{copied?"✓ Copiado":"📋 Copiar link"}</button>}
+        <button onClick={onClose} style={btn(C,"danger",true)}>Sair</button>
+      </div>
+      {error&&<div role="alert" style={{background:C.rose,color:"#fff",padding:"10px 14px",fontSize:13}}>⚠️ {error}</div>}
+      <div ref={boxRef} style={{flex:1,minHeight:0}}/>
+    </div>
+  );
+}
 
 // Shows the user's photo when there is one, otherwise the initials badge.
 function Avatar({ C, size=40, online=false, src, initials, style, ...rest }) {
@@ -6047,6 +6078,29 @@ export default function VetConnect() {
 
   const signOut = () => supabase.auth.signOut();
 
+  // ── Video call ────────────────────────────────────────────────────────────
+  const [room, setRoom] = useState(null);
+  const openCall = async ({ kind, id, title, audioOnly=false }) => {
+    try {
+      const { data } = await supabase.auth.getSession();
+      const response = await fetch("/api/video-room", {
+        method: "POST",
+        headers: { "Content-Type":"application/json", Authorization:`Bearer ${data.session?.access_token}` },
+        body: JSON.stringify({ kind, id, audioOnly }),
+      });
+      const body = await response.json().catch(()=>({}));
+      if(!response.ok||!body.url) throw new Error(body.error||"Não foi possível abrir a sala. Tente novamente.");
+      setRoom({ kind, id, title, url: body.url, token: body.token });
+      return true;
+    } catch(err) {
+      console.error(err);
+      alert(err.message);
+      return false;
+    }
+  };
+  // Link to a quick room: join once signed in, and only the first time
+  const pendingRoomRef = useRef(INITIAL_ROOM);
+
   // ── Blocks and admin status ──────────────────────────────────────────────
   const userId = session?.user?.id;
   const [isAdmin, setIsAdmin] = useState(false);
@@ -6067,6 +6121,14 @@ export default function VetConnect() {
       else if(!cancelled) setIsAdmin(data===true);
     });
     return () => { cancelled = true; };
+  }, [userId]);
+  useEffect(() => {
+    if(!userId) { setRoom(null); return; }
+    if(!pendingRoomRef.current) return;
+    const id = pendingRoomRef.current;
+    pendingRoomRef.current = null;
+    window.history.replaceState(null, "", window.location.pathname);
+    openCall({ kind:"quick", id, title:"Videochamada rápida" });
   }, [userId]);
   // Resolves to a message to show, or null once blocked
   const blockUser = async (id, name) => {
@@ -6284,6 +6346,8 @@ export default function VetConnect() {
     <DarkCtx.Provider value={{dark,toggle:()=>setDark(d=>!d)}}>
       <LangCtx.Provider value={{lang,t}}>
       <ModCtx.Provider value={{isAdmin,blockedIds,blockUser,reloadBlocks}}>
+      <CallCtx.Provider value={openCall}>
+        {room&&<VideoCall C={C} room={room} lang={lang} onClose={()=>setRoom(null)}/>}
         <div style={{display:"flex",height:"100vh",fontFamily:"'Inter','Segoe UI',sans-serif",background:C.bg,color:C.text,overflow:"hidden"}}>
 
           {!isMobile&&!isTablet&&(
@@ -6466,6 +6530,7 @@ export default function VetConnect() {
           </div>
         )}
 
+      </CallCtx.Provider>
       </ModCtx.Provider>
       </LangCtx.Provider>
     </DarkCtx.Provider>

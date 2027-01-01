@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-VetConnect — a professional social network for veterinarians. The UI is a single React file (`src/App.jsx`, ~5300 lines) deployed as a Vite static site on Vercel. Two serverless functions proxy LLM providers, and Supabase provides auth and all persistent data.
+VetConnect — a professional social network for veterinarians. The UI is a single React file (`src/App.jsx`, ~5300 lines) deployed as a Vite static site on Vercel. Two serverless functions proxy LLM providers, one opens video rooms, and Supabase provides auth and all persistent data.
 
 ```
 index.html / src/main.jsx   — mount point; renders <VetConnect/>
@@ -12,6 +12,7 @@ src/App.jsx                 — the entire UI (theme, i18n, every tab, Settings,
 src/lib/supabase.js         — Supabase client singleton (anon key)
 api/diagnosis.js            — POST /api/diagnosis (differential diagnosis, 4 providers)
 api/jobs-report.js          — POST /api/jobs-report (job-market report, 4 providers)
+api/video-room.js           — POST /api/video-room (private Daily room + token; needs DAILY_API_KEY)
 supabase/migrations/0001…0020 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
 vercel.json / vite.config.js / env.example
 ```
@@ -44,7 +45,8 @@ Everything is one file, styled with inline style objects. There is no CSS framew
 - **Persistence**: `usePersistentState` stores `vc_dark`, `vc_lang` and `vc_beta_dismissed` in `localStorage`, per browser.
 - **Own content**: authors edit and delete their posts, cases, jobs, listings, courses and events through `OwnerActions` + `EditModal`, backed by `updateRow` / `confirmDeleteRow`. Ownership is enforced by RLS; the UI only hides the buttons. Deleting a post also removes its files from `post-media`.
 - **Moderation**: `ModCtx` carries `isAdmin`, `blockedIds`, `blockUser`, `reloadBlocks`. `ContentMenu` ("⋯") goes on any content by someone else; `VerifiedBadge` goes next to a name. The `Moderation` tab only appears for rows in `admins`.
-- **Not real**: live video and calls. `Learn`'s watch screen and the `meet.vetconnect.pt` room links are placeholders, because no streaming or calling service is integrated.
+- **Video calls**: Daily. `openCall()` (from `CallCtx`) asks `/api/video-room` for `{url, token}` and `VetConnect()` shows `VideoCall` full screen. Room kinds: `conversation`, `meeting`, `quick` (shared as `/?sala=<uuid>`). Access is checked on the server with the caller's RLS. Tokens last 3 hours.
+- **Not real**: live streaming. `Learn`'s watch screen has chat but no video.
 
 ## Data access and RLS
 
@@ -79,7 +81,7 @@ Don't assume these are safe, and check them before relying on the surrounding co
 - `meeting_participants` lets any user add themselves; meetings are public by design.
 - Settings options that are stored but have no effect yet: email digests and live-event notifications (no sender or reminder job).
 - Supplier requests (contact, quote, order) and supplier applications are saved, but nothing forwards them to suppliers or reviews them. Approval and status changes happen directly in the database. Approving an application does not publish the supplier, because the catalogue is the static `SUPPLIERS` list.
-- Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn, meeting "Detalhes", and the meeting room links ("Entrar", "Nova reunião").
+- Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn.
 - Other users' profile photos are not shown yet. The queries behind posts, messages, the specialists map and the notification list do not select `avatar_url`. Only the signed-in user's own avatar uses the `Avatar` component with a photo.
 
 ## Gotchas

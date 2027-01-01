@@ -61,6 +61,7 @@ No dashboard do Vercel → **Settings → Environment Variables**:
 |------|-------|-------------|
 | `ANTHROPIC_API_KEY` | `sk-ant-...` | Sim (provider padrão) |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` / `DEEPSEEK_API_KEY` | chave do provider | Não — só para os modelos que quiser disponibilizar |
+| `DAILY_API_KEY` | chave do [Daily](https://dashboard.daily.co) (Developers) | Só para videochamadas |
 | `ANTHROPIC_MODEL` / `GEMINI_MODEL` / `OPENAI_MODEL` / `DEEPSEEK_MODEL` | nome do modelo | Não — há valores por omissão |
 | `VITE_SUPABASE_URL` | `https://xxxx.supabase.co` | Sim |
 | `VITE_SUPABASE_ANON_KEY` | `eyJ...` | Sim |
