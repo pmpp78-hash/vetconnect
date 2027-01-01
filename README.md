@@ -16,7 +16,7 @@ vetconnect/
 │   ├── main.jsx                ← Entry point
 │   ├── App.jsx                 ← App completa (~5300 linhas)
 │   └── lib/supabase.js         ← Cliente Supabase
-├── supabase/migrations/        ← SQL da base de dados 0001–0020 (correr por ordem no Supabase)
+├── supabase/migrations/        ← SQL da base de dados 0001–0021 (correr por ordem no Supabase)
 ├── index.html                  ← HTML template
 ├── package.json
 ├── vite.config.js
@@ -73,7 +73,7 @@ Marque cada variável para Production, Preview e Development.
 
 1. Cria um projecto em [supabase.com](https://supabase.com).
 2. Copia o **Project URL** e a **anon public key** de Settings → API para as variáveis acima.
-3. Abre o SQL Editor do Supabase e corre **todos** os ficheiros de `supabase/migrations/` por ordem, de `0001_profiles.sql` até `0020_account_deletion.sql`. Cada ficheiro depende dos anteriores, e a aplicação não funciona corretamente sem eles.
+3. Abre o SQL Editor do Supabase e corre **todos** os ficheiros de `supabase/migrations/` por ordem, de `0001_profiles.sql` até `0021_call_channels.sql`. Cada ficheiro depende dos anteriores, e a aplicação não funciona corretamente sem eles.
    Depois, define quem modera: o comando está no início do ficheiro `0019`. Só os administradores veem o ecrã **Moderação**.
 4. (Opcional) Para permitir "Entrar com Google", activa o provider em Authentication → Providers.
 

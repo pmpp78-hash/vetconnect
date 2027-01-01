@@ -10,9 +10,10 @@ VetConnect — a professional social network for veterinarians. The UI is a sing
 index.html / src/main.jsx   — mount point; renders <VetConnect/>
 src/App.jsx                 — the entire UI (theme, i18n, every tab, Settings, auth screens)
 src/lib/supabase.js         — Supabase client singleton (anon key)
+src/lib/call.js             — peer-to-peer calls (WebRTC)
 api/diagnosis.js            — POST /api/diagnosis (differential diagnosis, 4 providers)
 api/jobs-report.js          — POST /api/jobs-report (job-market report, 4 providers)
-supabase/migrations/0001…0020 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
+supabase/migrations/0001…0021 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
 vercel.json / vite.config.js / env.example
 ```
 
@@ -44,7 +45,8 @@ Everything is one file, styled with inline style objects. There is no CSS framew
 - **Persistence**: `usePersistentState` stores `vc_dark`, `vc_lang` and `vc_beta_dismissed` in `localStorage`, per browser.
 - **Own content**: authors edit and delete their posts, cases, jobs, listings, courses and events through `OwnerActions` + `EditModal`, backed by `updateRow` / `confirmDeleteRow`. Ownership is enforced by RLS; the UI only hides the buttons. Deleting a post also removes its files from `post-media`.
 - **Moderation**: `ModCtx` carries `isAdmin`, `blockedIds`, `blockUser`, `reloadBlocks`. `ContentMenu` ("⋯") goes on any content by someone else; `VerifiedBadge` goes next to a name. The `Moderation` tab only appears for rows in `admins`.
-- **Not real**: live video and calls. `Learn`'s watch screen and the `meet.vetconnect.pt` room links are placeholders, because no streaming or calling service is integrated.
+- **Calls**: peer-to-peer WebRTC, up to 4 people, no video provider. `openCall()` (from `CallCtx`) runs `joinCall()` in `src/lib/call.js`; `VideoCall` is the screen. Set-up messages use the private Realtime channel `call:<conversation|meeting|quick>:<uuid>`, guarded by `can_join_call()` (0021). There is only STUN, no TURN server, so some strict networks cannot connect.
+- **Not real**: live streaming. `Learn`'s watch screen has chat but no video.
 
 ## Data access and RLS
 
@@ -79,11 +81,11 @@ Don't assume these are safe, and check them before relying on the surrounding co
 - `meeting_participants` lets any user add themselves; meetings are public by design.
 - Settings options that are stored but have no effect yet: email digests and live-event notifications (no sender or reminder job).
 - Supplier requests (contact, quote, order) and supplier applications are saved, but nothing forwards them to suppliers or reviews them. Approval and status changes happen directly in the database. Approving an application does not publish the supplier, because the catalogue is the static `SUPPLIERS` list.
-- Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn, meeting "Detalhes", and the meeting room links ("Entrar", "Nova reunião").
+- Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn.
 - Other users' profile photos are not shown yet. The queries behind posts, messages, the specialists map and the notification list do not select `avatar_url`. Only the signed-in user's own avatar uses the `Avatar` component with a photo.
 
 ## Gotchas
 
-- **Migrations are not applied automatically.** A new migration only takes effect after you run it in the Supabase SQL editor. Each of 0013–0016 backs a feature: 0013 certifications, 0014 settings columns and deletion requests, 0015 supplier applications, 0016 follows, supplier requests and CV columns, 0019 moderation and licence verification, 0020 account deletion. The matching UI writes fail until their migration has run.
+- **Migrations are not applied automatically.** A new migration only takes effect after you run it in the Supabase SQL editor. Each of 0013–0016 backs a feature: 0013 certifications, 0014 settings columns and deletion requests, 0015 supplier applications, 0016 follows, supplier requests and CV columns, 0019 moderation and licence verification, 0020 account deletion, 0021 calls. The matching UI writes fail until their migration has run.
 - `README.md` is the Portuguese deployment guide. It is the only place that documents the Vercel steps.
 - The previous Supabase/Vercel multi-file architecture (`src/components/`, `src/lib/db.js`, `api/_anthropic.js`) exists only in git history, before commit `16dbeae`. Use `git show ab3f2fd:<path>` to read it.
