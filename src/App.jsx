@@ -36,32 +36,20 @@ function SkeletonFeed({ C }) {
   return <div>{[1,2,3].map(i=><SkeletonCard key={i} C={C} lines={4}/>)}</div>;
 }
 function usePersistentState(key, initial) {
-  const [value, setValue] = useState(initial);
-  const [loaded, setLoaded] = useState(false);
+  const [value, setValue] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem(key);
+      return saved === null ? initial : JSON.parse(saved);
+    } catch (_) {
+      return initial; // storage blocked or corrupt value
+    }
+  });
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await window.storage?.get(key, false);
-        if (!cancelled && res?.value !== undefined) {
-          setValue(JSON.parse(res.value));
-        }
-      } catch (_) {
-        // key doesn't exist yet — keep initial value
-      } finally {
-        if (!cancelled) setLoaded(true);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [key]);
+    try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* storage blocked or full */ }
+  }, [key, value]);
 
-  useEffect(() => {
-    if (!loaded) return; // avoid overwriting saved data with the initial value before load completes
-    window.storage?.set(key, JSON.stringify(value), false).catch(()=>{});
-  }, [key, value, loaded]);
-
-  return [value, setValue, loaded];
+  return [value, setValue];
 }
 
 const DarkCtx = createContext({ dark: false, toggle: () => {} });
@@ -874,8 +862,94 @@ function VideoAdCard({ ad, C, compact=false }) {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// OWN CONTENT (editar / apagar) — RLS only lets the owner update or delete
+// ══════════════════════════════════════════════════════════════════════════════
+const updateRow = async (table, id, fields, select="*") => {
+  const { data, error } = await supabase.from(table).update(fields).eq("id", id).select(select).single();
+  if(error) throw error;
+  return data;
+};
+// Asks first. Resolves to true only when the row is really gone: RLS filters
+// out rows the user doesn't own without returning an error.
+const confirmDeleteRow = async (table, id, question) => {
+  if(!window.confirm(question)) return false;
+  const { data, error } = await supabase.from(table).delete().eq("id", id).select("id");
+  if(error || !data?.length){
+    console.error(error || "Nenhuma linha apagada");
+    alert("Não foi possível apagar. Tente novamente.");
+    return false;
+  }
+  return true;
+};
+const MEDIA_MARKER = "/object/public/post-media/";
+const removeMediaFiles = async (urls) => {
+  const paths = urls.filter(u=>u?.includes(MEDIA_MARKER)).map(u=>decodeURIComponent(u.split(MEDIA_MARKER)[1]));
+  if(!paths.length) return;
+  const { error } = await supabase.storage.from("post-media").remove(paths);
+  if(error) console.error(error);
+};
+// Local "YYYY-MM-DDTHH:mm", the format <input type="datetime-local"> expects
+const toLocalInput = (iso) => {
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+};
+
+function OwnerActions({ C, onEdit, onDelete, what }) {
+  const style = {background:"none",border:`1px solid ${C.border}`,borderRadius:8,padding:"5px 9px",cursor:"pointer",fontSize:12,color:C.sub};
+  return (
+    <div style={{display:"flex",gap:6,flexShrink:0}}>
+      <button onClick={e=>{e.stopPropagation();onEdit();}} aria-label={`Editar ${what}`} title="Editar" style={style}>✏️</button>
+      <button onClick={e=>{e.stopPropagation();onDelete();}} aria-label={`Apagar ${what}`} title="Apagar" style={style}>🗑️</button>
+    </div>
+  );
+}
+
+// fields: [{key, label, type: "text"|"textarea"|"select"|"number"|"datetime-local", options, required}]
+// onSave receives the edited values and throws on failure.
+function EditModal({ C, title, fields, initial, onSave, onClose }) {
+  const [values, setValues] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const missing = fields.some(f=>f.required&&!String(values[f.key]??"").trim());
+  const set = (key, v) => setValues(p=>({...p,[key]:v}));
+  const save = async () => {
+    setSaving(true); setError("");
+    try { await onSave(values); onClose(); }
+    catch(err){ console.error(err); setError(err.message||"Erro ao guardar."); setSaving(false); }
+  };
+  return (
+    <SettingsModal C={C} title={title} onClose={onClose} closeOnBackdrop={false}>
+      {fields.map(f=>(
+        <label key={f.key} style={{display:"block"}}>
+          <span style={{fontSize:11,fontWeight:700,color:C.sub,display:"block",marginBottom:5}}>{f.label.toUpperCase()}{f.required?" *":""}</span>
+          {f.type==="textarea"?(
+            <textarea value={values[f.key]} onChange={e=>set(f.key,e.target.value)} rows={3} style={{...inp(C),fontSize:13,resize:"vertical"}}/>
+          ):f.type==="select"?(
+            <select value={values[f.key]} onChange={e=>set(f.key,e.target.value)} style={{...inp(C),fontSize:13}}>
+              {f.options.map(o=><option key={o}>{o}</option>)}
+            </select>
+          ):(
+            <input type={f.type||"text"} min={f.min} value={values[f.key]} onChange={e=>set(f.key,e.target.value)} style={{...inp(C),fontSize:13}}/>
+          )}
+        </label>
+      ))}
+      {error&&<div role="alert" style={{background:C.rose+"15",border:`1px solid ${C.rose}40`,borderRadius:8,padding:"9px 12px",fontSize:12,color:C.rose}}>⚠️ {error}</div>}
+      <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
+        <button onClick={onClose} style={btn(C,"outline",true)}>Cancelar</button>
+        <button onClick={save} disabled={saving||missing} style={{...btn(C,"primary",true),opacity:saving||missing?0.5:1}}>{saving?"A guardar…":"💾 Guardar"}</button>
+      </div>
+    </SettingsModal>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // HOME FEED
 // ══════════════════════════════════════════════════════════════════════════════
+const POST_SELECT = "*, profiles:author_id(full_name,specialty), post_attachments(type,name,url), post_likes(user_id)";
+const SOAP_FIELDS = [
+  {key:"S",label:"S — Subjectivo",type:"textarea"},{key:"O",label:"O — Objectivo",type:"textarea"},
+  {key:"A",label:"A — Avaliação",type:"textarea"},{key:"P",label:"P — Plano",type:"textarea"},
+];
 const mapPostRow = (row, me) => ({
   id: row.id,
   user: {
@@ -956,7 +1030,7 @@ function Home({ C, t, isMobile, setMainTab, me }) {
   const loadPosts = async () => {
     const { data, error } = await supabase
       .from("posts")
-      .select("*, profiles:author_id(full_name,specialty), post_attachments(type,name,url), post_likes(user_id)")
+      .select(POST_SELECT)
       .order("created_at", { ascending: false })
       .limit(30);
     if (error) { console.error(error); setPostsLoading(false); return; }
@@ -1014,6 +1088,24 @@ function Home({ C, t, isMobile, setMainTab, me }) {
     }
   };
 
+  const [editPost, setEditPost] = useState(null);
+  const savePost = async ({ content, ...soap }) => {
+    const fields = { content: content.trim() };
+    if(editPost.soap) fields.soap = { ...editPost.soap, ...soap };
+    const row = await updateRow("posts", editPost.id, fields, POST_SELECT);
+    setPosts(prev=>prev.map(p=>p.id===row.id?mapPostRow(row, me):p));
+  };
+  const deletePost = async (post) => {
+    if(!await confirmDeleteRow("posts", post.id, "Apagar esta publicação? Os comentários também são apagados. Não é possível desfazer.")) return;
+    setPosts(prev=>prev.filter(p=>p.id!==post.id));
+    removeMediaFiles(post.attachments.map(a=>a.url));
+  };
+  const deleteComment = async (postId, commentId) => {
+    if(!await confirmDeleteRow("post_comments", commentId, "Apagar este comentário?")) return;
+    setPostComments(prev=>({...prev,[postId]:prev[postId].filter(c=>c.id!==commentId)}));
+    setPosts(prev=>prev.map(p=>p.id===postId?{...p,comments:Math.max(0,p.comments-1)}:p));
+  };
+
   const [openComments, setOpenComments] = useState({});
   const [commentInputs, setCommentInputs] = useState({});
   const [postComments, setPostComments] = useState({});
@@ -1024,12 +1116,13 @@ function Home({ C, t, isMobile, setMainTab, me }) {
     if(opening && !postComments[id]){
       const { data, error } = await supabase
         .from("post_comments")
-        .select("id, text, created_at, profiles:author_id(full_name)")
+        .select("id, author_id, text, created_at, profiles:author_id(full_name)")
         .eq("post_id", id)
         .order("created_at", { ascending: true });
       if(error){ console.error(error); return; }
       setPostComments(prev=>({...prev,[id]:(data||[]).map(c=>({
         id: c.id,
+        authorId: c.author_id,
         user: { name: c.profiles?.full_name || "Utilizador", avatar: initialsOf(c.profiles?.full_name) },
         text: c.text,
         time: timeAgo(c.created_at),
@@ -1042,7 +1135,7 @@ function Home({ C, t, isMobile, setMainTab, me }) {
     setCommentInputs(prev=>({...prev,[postId]:""}));
     const { data, error } = await supabase.from("post_comments").insert({ post_id: postId, author_id: me.id, text: txt }).select().single();
     if(error){ console.error(error); return; }
-    setPostComments(prev=>({...prev,[postId]:[...(prev[postId]||[]),{id:data.id,user:me,text:txt,time:"agora"}]}));
+    setPostComments(prev=>({...prev,[postId]:[...(prev[postId]||[]),{id:data.id,authorId:me.id,user:me,text:txt,time:"agora"}]}));
     setPosts(prev=>prev.map(p=>p.id===postId?{...p,comments:p.comments+1}:p));
   };
   const toggleLike = async (postId) => {
@@ -1167,10 +1260,14 @@ function Home({ C, t, isMobile, setMainTab, me }) {
                 <div style={{fontSize:11,color:C.sub,marginBottom:p.type!=="post"?5:0}}>{p.user.spec} · {p.time}</div>
                 {p.type!=="post"&&<span style={tag(typeColor[p.type]||C.sub)}>{typeLabel[p.type]||""}</span>}
               </div>
-              <button onClick={()=>toggleFollow(p.user.id)}
-                style={{...btn(C,following.includes(p.user.id)?"primary":"outline",true),fontSize:11,flexShrink:0,marginTop:2}}>
-                {following.includes(p.user.id)?"✓ A seguir":t("follow")}
-              </button>
+              {p.user.id===me.id?(
+                <OwnerActions C={C} what="publicação" onEdit={()=>setEditPost(p)} onDelete={()=>deletePost(p)}/>
+              ):(
+                <button onClick={()=>toggleFollow(p.user.id)}
+                  style={{...btn(C,following.includes(p.user.id)?"primary":"outline",true),fontSize:11,flexShrink:0,marginTop:2}}>
+                  {following.includes(p.user.id)?"✓ A seguir":t("follow")}
+                </button>
+              )}
             </div>
             <div style={{fontSize:isMobile?13:14,lineHeight:1.65,color:C.text,marginBottom:12}}>{p.content}</div>
 
@@ -1248,7 +1345,10 @@ function Home({ C, t, isMobile, setMainTab, me }) {
                       <div style={{flex:1,background:C.bg,borderRadius:10,padding:"9px 12px"}}>
                         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}>
                           <span style={{fontWeight:700,fontSize:12,color:C.text}}>{c.user.name}</span>
-                          <span style={{fontSize:10,color:C.sub}}>{c.time}</span>
+                          <span style={{fontSize:10,color:C.sub}}>
+                            {c.time}
+                            {c.authorId===me.id&&<button onClick={()=>deleteComment(p.id,c.id)} aria-label="Apagar comentário" title="Apagar" style={{background:"none",border:"none",cursor:"pointer",fontSize:12,marginLeft:6,padding:2}}>🗑️</button>}
+                          </span>
                         </div>
                         <div style={{fontSize:13,color:C.text,lineHeight:1.55}}>{c.text}</div>
                       </div>
@@ -1286,6 +1386,14 @@ function Home({ C, t, isMobile, setMainTab, me }) {
         <button onClick={()=>setVisibleCount(c=>c+3)} style={{...btn(C,"outline"),width:"100%",justifyContent:"center",marginTop:4,marginBottom:14}}>
           {t("load_more")} ({posts.length-visibleCount} restantes)
         </button>
+      )}
+      {editPost&&(
+        <EditModal C={C} title="✏️ Editar publicação" onClose={()=>setEditPost(null)} onSave={savePost}
+          fields={[
+            {key:"content",label:"Texto",type:"textarea",required:true},
+            ...(editPost.soap?[{key:"title",label:"Título do caso",required:true},{key:"meta",label:"Espécie / raça / idade"},...SOAP_FIELDS]:[]),
+          ]}
+          initial={{content:editPost.content,...(editPost.soap?{title:"",meta:"",S:"",O:"",A:"",P:"",...editPost.soap}:{})}}/>
       )}
     </div>
   );
@@ -2122,6 +2230,9 @@ const formatDuration = (min) => {
   const h=Math.floor(m/60), rem=m%60;
   return rem>0?`${h}h${rem}`:`${h}h`;
 };
+const EVENT_SELECT = "*, host:host_id(full_name), live_event_registrations(user_id)";
+const COURSE_SELECT = "*, author:author_id(full_name), course_enrollments(user_id)";
+const COURSE_TYPES = ["Curso","Webinar","Certificação","Masterclass","E-book"];
 const mapLiveEventRow = (row) => {
   const start = new Date(row.scheduled_at).getTime();
   const end = start + (row.duration_minutes||60)*60000;
@@ -2130,6 +2241,8 @@ const mapLiveEventRow = (row) => {
   return {
     id: row.id,
     hostId: row.host_id,
+    scheduledAt: row.scheduled_at,
+    durationMinutes: row.duration_minutes,
     title: row.title,
     description: row.description||"",
     speaker: row.host?.full_name || "Utilizador",
@@ -2186,7 +2299,7 @@ function Learn({ C, t, isMobile, me }) {
       setLiveEventsLoading(true);
       const { data, error } = await supabase
         .from("live_events")
-        .select("*, host:host_id(full_name), live_event_registrations(user_id)")
+        .select(EVENT_SELECT)
         .order("scheduled_at", { ascending: true });
       if(!error) setLiveEvents((data||[]).map(mapLiveEventRow));
       setLiveEventsLoading(false);
@@ -2195,7 +2308,7 @@ function Learn({ C, t, isMobile, me }) {
       setCoursesLoading(true);
       const { data, error } = await supabase
         .from("courses")
-        .select("*, author:author_id(full_name), course_enrollments(user_id)")
+        .select(COURSE_SELECT)
         .order("created_at", { ascending: false });
       if(!error) setCourses((data||[]).map(mapCourseRow));
       setCoursesLoading(false);
@@ -2308,6 +2421,38 @@ function Learn({ C, t, isMobile, me }) {
     setCourses(prev=>[mapCourseRow(data), ...prev]);
     setNewCourseForm({title:"",type:"Curso",price:"Gratuito",duration:"",icon:"📚",cpd:0});
     setNewCourseOpen(false);
+  };
+
+  const [editEvent, setEditEvent] = useState(null);
+  const saveEvent = async (v) => {
+    const row = await updateRow("live_events", editEvent.id, {
+      title: v.title.trim(),
+      description: v.description.trim(),
+      scheduled_at: new Date(v.scheduledAt).toISOString(),
+      duration_minutes: Number(v.durationMinutes)||60,
+      price: v.price.trim()||"Gratuito",
+      tags: v.tags.split(",").map(s=>s.trim()).filter(Boolean),
+      cpd: Number(v.cpd)||0,
+    }, EVENT_SELECT);
+    setLiveEvents(prev=>prev.map(e=>e.id===row.id?mapLiveEventRow(row):e));
+  };
+  const deleteEvent = async (ev) => {
+    if(!await confirmDeleteRow("live_events", ev.id, `Apagar o evento "${ev.title}"? As inscrições também são apagadas. Não é possível desfazer.`)) return;
+    setLiveEvents(prev=>prev.filter(e=>e.id!==ev.id));
+  };
+  const eventActions = (ev) => ev.hostId===me.id&&<OwnerActions C={C} what="evento" onEdit={()=>setEditEvent(ev)} onDelete={()=>deleteEvent(ev)}/>;
+
+  const [editCourse, setEditCourse] = useState(null);
+  const saveCourse = async (v) => {
+    const row = await updateRow("courses", editCourse.id, {
+      title: v.title.trim(), type: v.type, price: v.price.trim()||"Gratuito", duration: v.duration.trim(), cpd: Number(v.cpd)||0,
+    }, COURSE_SELECT);
+    // Enrolment rows are private to each user, so keep the count already on screen
+    setCourses(prev=>prev.map(c=>c.id===row.id?{...mapCourseRow(row),enrollments:c.enrollments}:c));
+  };
+  const deleteCourse = async (course) => {
+    if(!await confirmDeleteRow("courses", course.id, `Apagar "${course.title}"? As inscrições também são apagadas. Não é possível desfazer.`)) return;
+    setCourses(prev=>prev.filter(c=>c.id!==course.id));
   };
 
   const liveNow = liveEvents.filter(e=>e.status==="live"&&(!liveQuery||e.title.toLowerCase().includes(liveQuery.toLowerCase())||e.tags.some(tag=>tag.toLowerCase().includes(liveQuery.toLowerCase()))));
@@ -2444,6 +2589,7 @@ function Learn({ C, t, isMobile, me }) {
                     <div style={{fontSize:11,color:C.sub,marginBottom:10}}>{ev.speaker} · {ev.duration} · 🎓 {ev.cpd} CPD</div>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                       <span style={tag(C.emerald)}>{ev.price}</span>
+                      {eventActions(ev)}
                       <button onClick={e=>{e.stopPropagation();setLiveEv(ev);}} style={{...btn(C,"danger",true),background:C.rose,fontSize:12}}>▶ Assistir</button>
                     </div>
                   </div>
@@ -2467,6 +2613,7 @@ function Learn({ C, t, isMobile, me }) {
                 <div style={{fontSize:11,color:C.sub,marginBottom:10}}>👥 {ev.registrants} inscrito{ev.registrants!==1?"s":""}</div>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                   <span style={{fontWeight:800,fontSize:15,color:ev.price==="Gratuito"?C.emerald:C.teal}}>{ev.price}</span>
+                    {eventActions(ev)}
                     <button onClick={()=>toggleEventRegistration(ev.id)} style={{...btn(C,"primary",true),background:registeredEvents.includes(ev.id)?C.emerald:C.teal}}>
                       {registeredEvents.includes(ev.id)?"✓ "+t("enrolled"):"🔔 "+t("enroll")}
                     </button>
@@ -2564,6 +2711,7 @@ function Learn({ C, t, isMobile, me }) {
                 <div style={{fontSize:11,color:C.sub,marginBottom:12}}>👥 {c.enrollments} inscrito{c.enrollments!==1?"s":""}</div>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                   <div style={{fontWeight:800,fontSize:17,color:C.teal}}>{c.price}</div>
+                  {c.authorId===me.id&&<OwnerActions C={C} what="curso" onEdit={()=>setEditCourse(c)} onDelete={()=>deleteCourse(c)}/>}
                   <button onClick={()=>toggleCourseEnrollment(c.id)} style={{...btn(C,"primary",true),background:enrolledCourses.includes(c.id)?C.emerald:C.teal}}>
                     {enrolledCourses.includes(c.id)?"✓ "+t("enrolled"):"Inscrever"}
                   </button>
@@ -2673,6 +2821,23 @@ function Learn({ C, t, isMobile, me }) {
             <div style={{fontSize:10,color:C.sub,marginTop:12}}>publicidade@vetconnect.pt</div>
           </div>
         </div>
+      )}
+      {editEvent&&(
+        <EditModal C={C} title="✏️ Editar evento" onClose={()=>setEditEvent(null)} onSave={saveEvent}
+          fields={[
+            {key:"title",label:"Título",required:true},{key:"description",label:"Descrição / programa",type:"textarea"},
+            {key:"scheduledAt",label:"Data e hora",type:"datetime-local",required:true},{key:"durationMinutes",label:"Duração (min)",type:"number",min:15},
+            {key:"price",label:"Preço"},{key:"tags",label:"Tags (separadas por vírgula)"},{key:"cpd",label:"CPD",type:"number",min:0},
+          ]}
+          initial={{title:editEvent.title,description:editEvent.description,scheduledAt:toLocalInput(editEvent.scheduledAt),durationMinutes:editEvent.durationMinutes,price:editEvent.price,tags:editEvent.tags.join(", "),cpd:editEvent.cpd}}/>
+      )}
+      {editCourse&&(
+        <EditModal C={C} title="✏️ Editar formação" onClose={()=>setEditCourse(null)} onSave={saveCourse}
+          fields={[
+            {key:"title",label:"Título",required:true},{key:"type",label:"Tipo",type:"select",options:COURSE_TYPES},
+            {key:"price",label:"Preço"},{key:"duration",label:"Duração"},{key:"cpd",label:"CPD",type:"number",min:0},
+          ]}
+          initial={{title:editCourse.title,type:editCourse.type,price:editCourse.price,duration:editCourse.duration,cpd:editCourse.cpd}}/>
       )}
     </div>
   );
@@ -3063,11 +3228,26 @@ const mapJobRow = (row, me) => ({
   type: row.type,
   loc: row.loc,
   salary: row.salary,
+  desc: row.description,
   posted: timeAgo(row.created_at),
   urgent: row.urgent,
   match: computeJobMatch(row, me),
   applicantsCount: (row.job_applications||[]).length,
 });
+const JOB_SELECT = "*, job_applications(applicant_id)";
+const JOB_TYPES = ["Full-time","Part-time","Freelance","Investigação","Estágio"];
+const MARKET_SELECT = "id, seller_id, title, cat, price, cond, loc, img, description, seller:seller_id(full_name)";
+const NO_PRICE_LIMIT = 1000000;
+// Prices are free text ("€1.500,50", "45 000 €", "€120k"). Returns null when
+// there is no number to compare ("Sob consulta").
+const parsePrice = (text) => {
+  const m = String(text||"").replace(/(\d)\s+(?=\d)/g,"$1").match(/(\d[\d.,]*)\s*(k|mil(?![a-zõ])|m(?![a-z])|milh)?/i);
+  if(!m) return null;
+  const digits = m[1].replace(/[.,]$/,"").replace(/[.,](?=\d{3}(?!\d))/g,"").replace(",",".");
+  const unit = (m[2]||"").toLowerCase();
+  const n = parseFloat(digits) * (unit==="k"||unit==="mil"?1000:unit?1000000:1);
+  return Number.isFinite(n) ? n : null;
+};
 const mapMarketItemRow = (row) => ({
   id: row.id,
   sellerId: row.seller_id,
@@ -3083,7 +3263,9 @@ const mapMarketItemRow = (row) => ({
 
 function Market({ C, t, isMobile, me, setMainTab }) {
   const [sub, setSub] = useState("marketplace");
-  const [priceMax, setPriceMax] = useState(1000000);
+  const [priceMax, setPriceMax] = useState(NO_PRICE_LIMIT);
+  const [condFilter, setCondFilter] = useState("Todos");
+  const [catFilter, setCatFilter] = useState("Todos");
   const [selSupplier, setSelSupplier] = useState(null);
   const [jobSearch, setJobSearch] = useState("");
   const [jobLocation, setJobLocation] = useState("");
@@ -3229,7 +3411,7 @@ function Market({ C, t, isMobile, me, setMainTab }) {
   });
 
   const loadJobs = async () => {
-    const { data, error } = await supabase.from("jobs").select("*, job_applications(applicant_id)").order("created_at",{ascending:false}).limit(50);
+    const { data, error } = await supabase.from("jobs").select(JOB_SELECT).order("created_at",{ascending:false}).limit(50);
     if(error){ console.error(error); setJobsLoading(false); return; }
     setJobItems((data||[]).map(row=>mapJobRow(row, me)));
     setJobsLoading(false);
@@ -3315,6 +3497,31 @@ function Market({ C, t, isMobile, me, setMainTab }) {
     setNewJobOpen(false);
   };
 
+  const [editJob, setEditJob] = useState(null);
+  const saveJob = async (v) => {
+    const row = await updateRow("jobs", editJob.id, {
+      title: v.title.trim(), company: v.company.trim(), type: v.type, loc: v.loc.trim(),
+      salary: v.salary.trim()||"A definir", description: v.desc.trim(),
+    }, JOB_SELECT);
+    setJobItems(prev=>prev.map(j=>j.id===row.id?mapJobRow(row, me):j));
+  };
+  const deleteJob = async (job) => {
+    if(!await confirmDeleteRow("jobs", job.id, `Apagar a vaga "${job.title}"? As candidaturas recebidas também são apagadas. Não é possível desfazer.`)) return;
+    setJobItems(prev=>prev.filter(j=>j.id!==job.id));
+  };
+
+  const [editItem, setEditItem] = useState(null);
+  const saveItem = async (v) => {
+    const row = await updateRow("market_items", editItem.id, {
+      title: v.title.trim(), cat: v.cat, price: v.price.trim(), cond: v.cond, loc: v.loc.trim(), description: v.desc.trim(),
+    }, MARKET_SELECT);
+    setMarketItems(prev=>prev.map(i=>i.id===row.id?mapMarketItemRow(row):i));
+  };
+  const deleteItem = async (item) => {
+    if(!await confirmDeleteRow("market_items", item.id, `Apagar o anúncio "${item.title}"? Não é possível desfazer.`)) return;
+    setMarketItems(prev=>prev.filter(i=>i.id!==item.id));
+  };
+
   const generateReport = async () => {
     setReportLoading(true); setReportOpen(true); setReportText("");
     const today = new Date().toLocaleDateString("pt-PT",{weekday:"long",year:"numeric",month:"long",day:"numeric"});
@@ -3362,7 +3569,7 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
     setMarketItemsLoading(true);
     const { data, error } = await supabase
       .from("market_items")
-      .select("id, seller_id, title, cat, price, cond, loc, img, description, seller:seller_id(full_name)")
+      .select(MARKET_SELECT)
       .order("created_at", { ascending: false })
       .limit(50);
     if(error){ console.error(error); setMarketItemsLoading(false); return; }
@@ -3402,9 +3609,13 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
     setContactSent(true);
   };
 
-  const filteredMarket = marketItems.filter(item=>
-    !marketLocQuery||item.loc.toLowerCase().includes(marketLocQuery.toLowerCase())||item.seller.toLowerCase().includes(marketLocQuery.toLowerCase())
-  );
+  const filteredMarket = marketItems.filter(item=>{
+    const matchLoc=!marketLocQuery||item.loc.toLowerCase().includes(marketLocQuery.toLowerCase())||item.seller.toLowerCase().includes(marketLocQuery.toLowerCase());
+    const price=parsePrice(item.price);
+    // Listings without a numeric price ("Sob consulta") stay visible
+    const matchPrice=priceMax>=NO_PRICE_LIMIT||price===null||price<=priceMax;
+    return matchLoc&&matchPrice&&(condFilter==="Todos"||item.cond===condFilter)&&(catFilter==="Todos"||item.cat===catFilter);
+  });
   const filteredSuppliers = SUPPLIERS.filter(s=>
     !supplierQuery||s.name.toLowerCase().includes(supplierQuery.toLowerCase())||s.cat.toLowerCase().includes(supplierQuery.toLowerCase())||s.products.some(p=>p.name.toLowerCase().includes(supplierQuery.toLowerCase()))
   );
@@ -3506,13 +3717,13 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
             <div style={{display:"grid",gridTemplateColumns:isMobile?"1fr 1fr":"repeat(4,1fr)",gap:10}}>
               <div>
                 <label style={{fontSize:11,color:C.sub,display:"block",marginBottom:4}}>Preço máximo</label>
-                <input type="range" min={0} max={1000000} step={5000} value={priceMax} onChange={e=>setPriceMax(Number(e.target.value))} style={{width:"100%"}}/>
+                <input type="range" min={0} max={NO_PRICE_LIMIT} step={5000} value={priceMax} onChange={e=>setPriceMax(Number(e.target.value))} style={{width:"100%"}}/>
                 <div style={{fontSize:11,color:C.teal,fontWeight:700}}>
-                  {priceMax>=1000000?"Sem limite":priceMax>=1000?`€${(priceMax/1000).toFixed(0)}k`:`€${priceMax.toLocaleString()}`}
+                  {priceMax>=NO_PRICE_LIMIT?"Sem limite":priceMax>=1000?`€${(priceMax/1000).toFixed(0)}k`:`€${priceMax.toLocaleString()}`}
                 </div>
               </div>
               <div><label style={{fontSize:11,color:C.sub,display:"block",marginBottom:4}}>Condição</label>
-                <select style={{...inp(C),fontSize:12,padding:"6px 10px"}}>{["Todos","Novo","Usado - Ótimo","Usado - Bom"].map(c=><option key={c}>{c}</option>)}</select></div>
+                <select aria-label="Filtrar por condição" value={condFilter} onChange={e=>setCondFilter(e.target.value)} style={{...inp(C),fontSize:12,padding:"6px 10px"}}>{["Todos",...CONDITIONS].map(c=><option key={c}>{c}</option>)}</select></div>
               <div><label style={{fontSize:11,color:C.sub,display:"block",marginBottom:4}}>Localização</label>
                 <SearchBar
                   value={marketLocSearch}
@@ -3522,12 +3733,12 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
                   C={C}
                 /></div>
               <div><label style={{fontSize:11,color:C.sub,display:"block",marginBottom:4}}>Categoria</label>
-                <select style={{...inp(C),fontSize:12,padding:"6px 10px"}}>{["Todos","Equipamento","Negócio","Stock"].map(c=><option key={c}>{c}</option>)}</select></div>
+                <select aria-label="Filtrar por categoria" value={catFilter} onChange={e=>setCatFilter(e.target.value)} style={{...inp(C),fontSize:12,padding:"6px 10px"}}>{["Todos","Equipamento","Negócio","Stock"].map(c=><option key={c}>{c}</option>)}</select></div>
             </div>
           </div>
           {marketItemsLoading&&<div style={{textAlign:"center",color:C.sub,padding:"20px 0",fontSize:13}}>A carregar anúncios…</div>}
-          {!marketItemsLoading&&marketLocQuery&&filteredMarket.length===0&&<div style={{textAlign:"center",color:C.sub,padding:"20px 0",fontSize:13}}>Sem anúncios em "{marketLocQuery}".</div>}
-          {!marketItemsLoading&&!marketLocQuery&&filteredMarket.length===0&&<div style={{textAlign:"center",color:C.sub,padding:"20px 0",fontSize:13}}>Ainda sem anúncios no marketplace.</div>}
+          {!marketItemsLoading&&marketItems.length>0&&filteredMarket.length===0&&<div style={{textAlign:"center",color:C.sub,padding:"20px 0",fontSize:13}}>Sem anúncios para os filtros seleccionados.</div>}
+          {!marketItemsLoading&&marketItems.length===0&&<div style={{textAlign:"center",color:C.sub,padding:"20px 0",fontSize:13}}>Ainda sem anúncios no marketplace.</div>}
           <div style={{display:"grid",gridTemplateColumns:isMobile?"1fr":"repeat(2,1fr)",gap:14}}>
             {filteredMarket.slice(0,marketVisible).map(item=>(
               <div key={item.id} style={card(C,{marginBottom:0})}>
@@ -3541,6 +3752,7 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8}}>
                   <div style={{fontWeight:800,fontSize:17,color:C.teal}}>{item.price}</div>
                   <div style={{display:"flex",gap:6}}>
+                    {item.sellerId===me.id&&<OwnerActions C={C} what="anúncio" onEdit={()=>setEditItem(item)} onDelete={()=>deleteItem(item)}/>}
                     {item.sellerId!==me.id&&<button onClick={()=>{setContactItem(item);setContactMsg(`Olá! Tenho interesse no anúncio "${item.title}" (${item.price}). Ainda está disponível?`);setContactSent(false);}} style={btn(C,"outline",true)}>💬 {t("contact")}</button>}
                     <button onClick={()=>setItemDetail(item)} style={btn(C,"primary",true)}>Ver mais</button>
                   </div>
@@ -3645,7 +3857,7 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
                   <label style={{fontSize:11,fontWeight:700,color:C.sub,display:"block",marginBottom:5}}>TIPO DE CONTRATO</label>
                   <select value={newJob.type} onChange={e=>setNewJob(p=>({...p,type:e.target.value}))}
                     style={{...inp(C),fontSize:13}}>
-                    {["Full-time","Part-time","Freelance","Investigação","Estágio"].map(t=><option key={t}>{t}</option>)}
+                    {JOB_TYPES.map(t=><option key={t}>{t}</option>)}
                   </select>
                 </div>
                 <div>
@@ -3754,9 +3966,12 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
               </div>
               <div style={{display:"flex",gap:6,marginTop:12}}>
                 {j.authorId===me.id?(
-                  <button onClick={()=>openApplicants(j)} style={btn(C,"outline",true)}>
-                    👥 Ver candidatos{j.applicantsCount>0?` (${j.applicantsCount})`:""}
-                  </button>
+                  <>
+                    <button onClick={()=>openApplicants(j)} style={btn(C,"outline",true)}>
+                      👥 Ver candidatos{j.applicantsCount>0?` (${j.applicantsCount})`:""}
+                    </button>
+                    <OwnerActions C={C} what="vaga" onEdit={()=>setEditJob(j)} onDelete={()=>deleteJob(j)}/>
+                  </>
                 ):(
                   <>
                     <button onClick={()=>toggleSaveJob(j.id)}
@@ -3882,6 +4097,25 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
       )}
 
       {/* Item-scoped contact modal */}
+      {editItem&&(
+        <EditModal C={C} title="✏️ Editar anúncio" onClose={()=>setEditItem(null)} onSave={saveItem}
+          fields={[
+            {key:"title",label:"Título",required:true},{key:"cat",label:"Categoria",type:"select",options:["Equipamento","Negócio","Stock"]},
+            {key:"price",label:"Preço",required:true},{key:"cond",label:"Condição",type:"select",options:CONDITIONS},
+            {key:"loc",label:"Localização",required:true},{key:"desc",label:"Descrição",type:"textarea"},
+          ]}
+          initial={{title:editItem.title,cat:editItem.cat,price:editItem.price,cond:editItem.cond,loc:editItem.loc,desc:editItem.desc||""}}/>
+      )}
+      {editJob&&(
+        <EditModal C={C} title="✏️ Editar vaga" onClose={()=>setEditJob(null)} onSave={saveJob}
+          fields={[
+            {key:"title",label:"Título da vaga",required:true},{key:"company",label:"Empresa / clínica",required:true},
+            {key:"type",label:"Tipo de contrato",type:"select",options:JOB_TYPES},{key:"loc",label:"Localização",required:true},
+            {key:"salary",label:"Salário / remuneração"},{key:"desc",label:"Descrição",type:"textarea"},
+          ]}
+          initial={{title:editJob.title,company:editJob.company,type:editJob.type,loc:editJob.loc,salary:editJob.salary,desc:editJob.desc||""}}/>
+      )}
+
       {itemDetail&&(
         <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:400,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={()=>setItemDetail(null)}>
           <div onClick={e=>e.stopPropagation()} style={{background:C.surface,borderRadius:16,width:"100%",maxWidth:480,maxHeight:"90vh",overflowY:"auto",boxShadow:"0 8px 40px rgba(0,0,0,0.25)",border:`1px solid ${C.border}`}}>
@@ -4482,6 +4716,9 @@ function Protocols({ C, t, isMobile }) {
   );
 }
 
+const CASE_SELECT = "*, profiles:author_id(full_name,specialty)";
+const CASE_OPEN = "Em discussão";
+const CASE_RESOLVED = "Resolvido";
 const mapCaseRow = (row) => ({
   id: row.id,
   user: {
@@ -4515,7 +4752,7 @@ function SOAPCases({ C, t, isMobile, me }) {
   const loadCases = async () => {
     const { data, error } = await supabase
       .from("soap_cases")
-      .select("*, profiles:author_id(full_name,specialty)")
+      .select(CASE_SELECT)
       .order("created_at", { ascending: false })
       .limit(30);
     if(error){ console.error(error); setCasesLoading(false); return; }
@@ -4529,12 +4766,13 @@ function SOAPCases({ C, t, isMobile, me }) {
     if(!caseComments[c.id]){
       const { data, error } = await supabase
         .from("soap_case_comments")
-        .select("id, text, created_at, profiles:author_id(full_name)")
+        .select("id, author_id, text, created_at, profiles:author_id(full_name)")
         .eq("case_id", c.id)
         .order("created_at", { ascending: true });
       if(error){ console.error(error); return; }
       setCaseComments(prev=>({...prev,[c.id]:(data||[]).map(cm=>({
         id: cm.id,
+        authorId: cm.author_id,
         user: { name: cm.profiles?.full_name || "Utilizador", avatar: initialsOf(cm.profiles?.full_name) },
         text: cm.text,
         time: timeAgo(cm.created_at),
@@ -4548,8 +4786,37 @@ function SOAPCases({ C, t, isMobile, me }) {
     setCaseInputs(prev=>({...prev,[caseId]:""}));
     const { data, error } = await supabase.from("soap_case_comments").insert({ case_id: caseId, author_id: me.id, text }).select().single();
     if(error){ console.error(error); return; }
-    setCaseComments(prev=>({...prev,[caseId]:[...(prev[caseId]||[]),{id:data.id,user:me,text,time:"agora"}]}));
+    setCaseComments(prev=>({...prev,[caseId]:[...(prev[caseId]||[]),{id:data.id,authorId:me.id,user:me,text,time:"agora"}]}));
     setCases(prev=>prev.map(c=>c.id===caseId?{...c,replies:c.replies+1}:c));
+  };
+
+  const [editCase, setEditCase] = useState(null);
+  const [caseError, setCaseError] = useState("");
+  const [statusBusy, setStatusBusy] = useState(false);
+  const applyCaseRow = (row) => {
+    const updated = mapCaseRow(row);
+    setCases(prev=>prev.map(c=>c.id===updated.id?updated:c));
+    setSel(prev=>prev?.id===updated.id?updated:prev);
+  };
+  const saveCase = async (v) => applyCaseRow(await updateRow("soap_cases", editCase.id, {
+    title: v.title.trim(), species: v.species.trim(), breed: v.breed.trim(), age: v.age.trim(), sex: v.sex.trim(),
+    subjective: v.S, objective: v.O, assessment: v.A, plan: v.P,
+  }, CASE_SELECT));
+  const toggleResolved = async (c) => {
+    setStatusBusy(true); setCaseError("");
+    try { applyCaseRow(await updateRow("soap_cases", c.id, { status: c.status===CASE_RESOLVED?CASE_OPEN:CASE_RESOLVED }, CASE_SELECT)); }
+    catch(err){ console.error(err); setCaseError("Não foi possível alterar o estado do caso."); }
+    setStatusBusy(false);
+  };
+  const deleteCase = async (c) => {
+    if(!await confirmDeleteRow("soap_cases", c.id, `Apagar o caso "${c.title}"? A discussão também é apagada. Não é possível desfazer.`)) return;
+    setCases(prev=>prev.filter(x=>x.id!==c.id));
+    setSel(null);
+  };
+  const deleteCaseComment = async (caseId, commentId) => {
+    if(!await confirmDeleteRow("soap_case_comments", commentId, "Apagar este comentário?")) return;
+    setCaseComments(prev=>({...prev,[caseId]:prev[caseId].filter(c=>c.id!==commentId)}));
+    setCases(prev=>prev.map(c=>c.id===caseId?{...c,replies:Math.max(0,c.replies-1)}:c));
   };
 
   const createCase = async () => {
@@ -4569,12 +4836,20 @@ function SOAPCases({ C, t, isMobile, me }) {
 
   if(sel) return (
     <div>
-      <button onClick={()=>setSel(null)} style={{display:"flex",alignItems:"center",gap:8,background:"none",border:"none",cursor:"pointer",color:C.teal,fontWeight:600,marginBottom:16,fontSize:13}}><Icon d={ic.back} size={16} color={C.teal}/> Voltar</button>
+      <button onClick={()=>{setSel(null);setCaseError("");}} style={{display:"flex",alignItems:"center",gap:8,background:"none",border:"none",cursor:"pointer",color:C.teal,fontWeight:600,marginBottom:16,fontSize:13}}><Icon d={ic.back} size={16} color={C.teal}/> Voltar</button>
       <div style={card(C)}>
-        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:14}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:14,flexWrap:"wrap"}}>
           <div style={ava(C,40,sel.user.online)}>{sel.user.avatar}</div>
-          <div><div style={{fontWeight:700,fontSize:14,color:C.text}}>{sel.title}</div><div style={{fontSize:11,color:C.sub}}>{sel.user.name} · {sel.species} · {sel.age} · {sel.sex}</div></div>
+          <div style={{flex:"1 1 180px",minWidth:0}}><div style={{fontWeight:700,fontSize:14,color:C.text}}>{sel.title}</div><div style={{fontSize:11,color:C.sub}}>{sel.user.name} · {sel.species} · {sel.age} · {sel.sex}</div></div>
+          <span style={tag(sel.status===CASE_RESOLVED?C.emerald:C.amber)}>{sel.status}</span>
+          {sel.user.id===me.id&&<>
+            <button onClick={()=>toggleResolved(sel)} disabled={statusBusy} style={{...btn(C,"outline",true),opacity:statusBusy?0.5:1}}>
+              {sel.status===CASE_RESOLVED?"↩️ Reabrir caso":"✓ Marcar como resolvido"}
+            </button>
+            <OwnerActions C={C} what="caso" onEdit={()=>setEditCase(sel)} onDelete={()=>deleteCase(sel)}/>
+          </>}
         </div>
+        {caseError&&<div role="alert" style={{fontSize:12,color:C.rose,marginBottom:12}}>⚠️ {caseError}</div>}
         {[{key:"S",label:"S — Subjectivo",color:C.teal},{key:"O",label:"O — Objectivo",color:C.purple},{key:"A",label:"A — Avaliação",color:C.amber},{key:"P",label:"P — Plano",color:C.emerald}].map(sec=>(
           <div key={sec.key} style={{borderLeft:`4px solid ${sec.color}`,paddingLeft:14,marginBottom:16}}>
             <div style={{fontSize:11,fontWeight:800,color:sec.color,marginBottom:6}}>{sec.label}</div>
@@ -4583,7 +4858,7 @@ function SOAPCases({ C, t, isMobile, me }) {
         ))}
         <div style={{borderTop:`1px solid ${C.border}`,paddingTop:14}}>
           <div style={{fontWeight:700,fontSize:13,color:C.text,marginBottom:10}}>
-            💬 Discussão ({(caseComments[sel.id]||[]).length+sel.replies} respostas)
+            💬 Discussão ({caseComments[sel.id]?caseComments[sel.id].length:sel.replies} respostas)
           </div>
           {(caseComments[sel.id]||[]).map(c=>(
             <div key={c.id} style={{display:"flex",gap:10,marginBottom:10}}>
@@ -4592,6 +4867,7 @@ function SOAPCases({ C, t, isMobile, me }) {
                 <div style={{fontWeight:700,fontSize:11,color:C.text,marginBottom:2}}>{c.user.name} · {c.time}</div>
                 <div style={{fontSize:12,color:C.text}}>{c.text}</div>
               </div>
+              {c.authorId===me.id&&<button onClick={()=>deleteCaseComment(sel.id,c.id)} aria-label="Apagar comentário" title="Apagar" style={{background:"none",border:"none",cursor:"pointer",fontSize:12,padding:2}}>🗑️</button>}
             </div>
           ))}
           <div style={{display:"flex",gap:10,alignItems:"flex-start"}}>
@@ -4607,6 +4883,14 @@ function SOAPCases({ C, t, isMobile, me }) {
           </div>
         </div>
       </div>
+      {editCase&&(
+        <EditModal C={C} title="✏️ Editar caso" onClose={()=>setEditCase(null)} onSave={saveCase}
+          fields={[
+            {key:"title",label:"Título",required:true},{key:"species",label:"Espécie"},{key:"breed",label:"Raça"},
+            {key:"age",label:"Idade"},{key:"sex",label:"Sexo"},...SOAP_FIELDS,
+          ]}
+          initial={{title:editCase.title,species:editCase.species,breed:editCase.breed,age:editCase.age,sex:editCase.sex,S:editCase.S,O:editCase.O,A:editCase.A,P:editCase.P}}/>
+      )}
     </div>
   );
   return (
@@ -5107,10 +5391,10 @@ function SettingRow({ C, icon, label, sub, onClick, toggle, value, last }) {
   );
 }
 
-function SettingsModal({ C, title, onClose, children }) {
+function SettingsModal({ C, title, onClose, children, closeOnBackdrop=true }) {
   return (
-    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:400,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={onClose}>
-      <div onClick={e=>e.stopPropagation()} style={{background:C.surface,borderRadius:16,width:"100%",maxWidth:460,boxShadow:"0 8px 40px rgba(0,0,0,0.25)",border:`1px solid ${C.border}`}}>
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:400,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={closeOnBackdrop?onClose:undefined}>
+      <div onClick={e=>e.stopPropagation()} style={{background:C.surface,borderRadius:16,width:"100%",maxWidth:460,maxHeight:"90vh",overflowY:"auto",boxShadow:"0 8px 40px rgba(0,0,0,0.25)",border:`1px solid ${C.border}`}}>
         <div style={{padding:"16px 20px",borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
           <div style={{fontWeight:800,fontSize:15,color:C.text}}>{title}</div>
           <button onClick={onClose} aria-label="Fechar" style={{background:"none",border:"none",cursor:"pointer",color:C.sub,fontSize:20}}>✕</button>
