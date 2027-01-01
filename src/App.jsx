@@ -3340,9 +3340,10 @@ Cria um relatório com:
 Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a leitura.`;
 
     try {
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch("/api/jobs-report", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token}` },
         body: JSON.stringify({ criteria, jobCount: filteredJobs.length, jobList, provider: reportProvider })
       });
       const data = await res.json().catch(()=>({}));
@@ -4095,9 +4096,10 @@ function AIDiagnosis({ C, t, isMobile, me }) {
     ].filter(Boolean).join("\n");
 
     try {
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch("/api/diagnosis", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token}` },
         body: JSON.stringify({ species, breed, age, sex, symptoms: allSymp, extra, labText, provider })
       });
 
