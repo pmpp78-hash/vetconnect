@@ -891,6 +891,18 @@ const removeMediaFiles = async (urls) => {
   const { error } = await supabase.storage.from("post-media").remove(paths);
   if(error) console.error(error);
 };
+// Deletes an account for good. userId null = own account; someone else's needs
+// an admin and a pending request. The server refuses while files remain.
+const eraseAccount = async (userId=null) => {
+  const { data: paths, error } = await supabase.rpc("prepare_account_deletion", { p_user: userId });
+  if(error) throw error;
+  for(let i=0; i<paths.length; i+=500){
+    const { error: fileErr } = await supabase.storage.from("post-media").remove(paths.slice(i, i+500));
+    if(fileErr) throw fileErr;
+  }
+  const { error: delErr } = await supabase.rpc("delete_account", { p_user: userId });
+  if(delErr) throw delErr;
+};
 // Local "YYYY-MM-DDTHH:mm", the format <input type="datetime-local"> expects
 const toLocalInput = (iso) => {
   const d = new Date(iso);
@@ -1610,7 +1622,7 @@ function Community({ C, t, isMobile, me }) {
         const other = (partsByConv[c.id]||[]).find(p=>p && p.id!==me.id);
         dmList.push({
           id: c.id, isGroup: false,
-          user: { id: other?.id, name: other?.full_name||"Utilizador", avatar: initialsOf(other?.full_name), spec: other?.specialty||"", online: false },
+          user: { id: other?.id, name: other?(other.full_name||"Utilizador"):"Conta eliminada", avatar: initialsOf(other?.full_name), spec: other?.specialty||"", online: false },
           last: lastText, time: lastTime, unread: 0,
         });
       }
@@ -5538,6 +5550,9 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
   const [avatarBusy, setAvatarBusy] = useState(false);
   const avatarInputRef = useRef(null);
   const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [hasPassword, setHasPassword] = useState(true);
 
   const prefs = settings || {};
   const pushOn = prefs.notif_push !== false; // on by default, matching the previous behaviour
@@ -5612,14 +5627,30 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
     setModal(null); setMsg({ type:"ok", text:"Cédula submetida para verificação." });
   };
 
-  const requestDeletion = async () => {
-    if (deleteConfirm !== "ELIMINAR") return;
-    setBusy(true);
-    const { error } = await supabase.from("account_deletion_requests").insert({ user_id: me.id });
-    setBusy(false);
-    if (error) { setMsg({ type:"err", text:error.message }); return; }
-    setModal(null); setDeleteConfirm("");
-    setMsg({ type:"ok", text:"Pedido de eliminação registado. A equipa VetConnect vai tratar dos seus dados." });
+  const openDelete = async () => {
+    setDeleteConfirm(""); setDeletePassword(""); setDeleteError("");
+    // Google-only accounts have no password to ask for
+    const { data } = await supabase.auth.getSession();
+    setHasPassword((data.session?.user?.app_metadata?.providers||["email"]).includes("email"));
+    setModal("delete");
+  };
+  const canDelete = deleteConfirm==="ELIMINAR" && (!hasPassword || !!deletePassword);
+  const deleteAccount = async () => {
+    if (!canDelete) return;
+    setBusy(true); setDeleteError("");
+    try {
+      if (hasPassword) {
+        // The server only accepts a recent login
+        const { error } = await supabase.auth.signInWithPassword({ email, password: deletePassword });
+        if (error) throw new Error(error.code==="invalid_credentials" ? "Password incorreta." : error.message);
+      }
+      await eraseAccount();
+    } catch (err) {
+      console.error(err); setDeleteError(err.message||"Não foi possível eliminar a conta."); setBusy(false);
+      return;
+    }
+    alert("A sua conta e os seus dados foram eliminados.");
+    await supabase.auth.signOut({ scope: "local" });
   };
 
   const exportData = async () => {
@@ -5716,7 +5747,7 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
       {icon:"👁", label:"Visível na pesquisa de colegas", sub:directoryVisible?"Aparece em pesquisas e no mapa de especialistas":"Oculto em pesquisas e no mapa de especialistas", toggle:true, value:directoryVisible, onClick:()=>updateProfile({ directory_visible:!directoryVisible })},
       {icon:"🚫", label:"Utilizadores bloqueados", sub:blockedUsers.length?`${blockedUsers.length} bloqueado${blockedUsers.length!==1?"s":""}`:"Nenhum", onClick:()=>setModal("blocks")},
       {icon:"📦", label:"Exportar os meus dados", sub:busy?"A preparar o ficheiro…":"Descarregar um ficheiro JSON com os seus dados (RGPD)", onClick:exportData},
-      {icon:"🗑️", label:"Eliminar conta", sub:"Pedir a eliminação dos seus dados (RGPD)", onClick:()=>{ setDeleteConfirm(""); setModal("delete"); }},
+      {icon:"🗑️", label:"Eliminar conta", sub:"Apagar a conta e todos os seus dados (RGPD)", onClick:openDelete},
       {icon:"📱", label:"Terminar sessão em todos os dispositivos", sub:"Desliga esta conta em todos os navegadores", onClick:signOutEverywhere},
     ]},
     {title:"Sessão", rows:[
@@ -5792,12 +5823,22 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
       )}
 
       {modal==="delete"&&(
-        <SettingsModal C={C} title="🗑️ Eliminar conta" onClose={()=>setModal(null)}>
-          <div style={{fontSize:13,color:C.sub,lineHeight:1.6}}>Esta ação regista um pedido de eliminação permanente da sua conta e dos seus dados. Para confirmar, escreva <strong style={{color:C.text}}>ELIMINAR</strong>.</div>
-          <input value={deleteConfirm} onChange={e=>setDeleteConfirm(e.target.value)} placeholder="ELIMINAR" style={{...inp(C),fontSize:13}}/>
+        <SettingsModal C={C} title="🗑️ Eliminar conta" onClose={()=>{ if(!busy) setModal(null); }} closeOnBackdrop={false}>
+          <div style={{fontSize:13,color:C.sub,lineHeight:1.6}}>Apaga já, e para sempre, a sua conta, publicações, casos, comentários, mensagens, anúncios, vagas, candidaturas e ficheiros. As mensagens dos seus colegas mantêm-se. Se quiser guardar uma cópia, exporte primeiro os seus dados.</div>
+          {hasPassword?(
+            <label style={{display:"block"}}>
+              <span style={{fontSize:11,fontWeight:700,color:C.sub,display:"block",marginBottom:5}}>PASSWORD</span>
+              <input type="password" autoComplete="current-password" value={deletePassword} onChange={e=>setDeletePassword(e.target.value)} style={{...inp(C),fontSize:13}}/>
+            </label>
+          ):<div style={{fontSize:12,color:C.sub}}>Entrou com a Google: só é possível eliminar a conta nos 10 minutos a seguir a iniciar sessão.</div>}
+          <label style={{display:"block"}}>
+            <span style={{fontSize:12,color:C.sub,display:"block",marginBottom:5}}>Para confirmar, escreva <strong style={{color:C.text}}>ELIMINAR</strong></span>
+            <input value={deleteConfirm} onChange={e=>setDeleteConfirm(e.target.value)} placeholder="ELIMINAR" style={{...inp(C),fontSize:13}}/>
+          </label>
+          {deleteError&&<div role="alert" style={{fontSize:12,color:C.rose}}>⚠️ {deleteError}</div>}
           <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
-            <button onClick={()=>setModal(null)} style={btn(C,"outline",true)}>Cancelar</button>
-            <button onClick={requestDeletion} disabled={busy||deleteConfirm!=="ELIMINAR"} style={{...btn(C,"danger",true),opacity:(busy||deleteConfirm!=="ELIMINAR")?0.6:1}}>{busy?"A registar…":"Pedir eliminação"}</button>
+            <button onClick={()=>setModal(null)} disabled={busy} style={btn(C,"outline",true)}>Cancelar</button>
+            <button onClick={deleteAccount} disabled={busy||!canDelete} style={{...btn(C,"danger",true),opacity:busy||!canDelete?0.6:1}}>{busy?"A eliminar…":"Eliminar para sempre"}</button>
           </div>
         </SettingsModal>
       )}
@@ -5813,17 +5854,19 @@ function Moderation({ C, isMobile }) {
   const [sub, setSub] = useState("reports");
   const [reports, setReports] = useState([]);   // open reports grouped by target
   const [requests, setRequests] = useState([]);
+  const [deletions, setDeletions] = useState([]); // requests made before accounts could be deleted in Settings
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [rejecting, setRejecting] = useState(null);
 
   const load = async () => {
-    const [rep, ver] = await Promise.all([
+    const [rep, ver, del] = await Promise.all([
       supabase.from("reports").select("*, reporter:reporter_id(full_name), reported:reported_user_id(full_name)").eq("status", "open").order("created_at").limit(200),
       supabase.from("license_verifications").select("*, profile:user_id(country, specialty)").eq("status", "pending").order("submitted_at").limit(200),
+      supabase.from("account_deletion_requests").select("user_id, requested_at, profile:user_id(full_name)").eq("status", "pending").order("requested_at").limit(200),
     ]);
-    if(rep.error||ver.error){ console.error(rep.error||ver.error); setError("Não foi possível carregar os pedidos."); setLoading(false); return; }
+    if(rep.error||ver.error||del.error){ console.error(rep.error||ver.error||del.error); setError("Não foi possível carregar os pedidos."); setLoading(false); return; }
     const groups = new Map();
     for(const row of rep.data){
       const key = `${row.target_type}:${row.target_id}`;
@@ -5838,6 +5881,8 @@ function Moderation({ C, isMobile }) {
     // Most reported first
     setReports([...groups.values()].sort((a,b)=>b.items.length-a.items.length));
     setRequests(ver.data);
+    // A person may have asked more than once
+    setDeletions(del.data.filter((d,i,all)=>all.findIndex(x=>x.user_id===d.user_id)===i));
     setLoading(false);
   };
   useEffect(() => { if(isAdmin) load(); }, [isAdmin]);
@@ -5856,8 +5901,17 @@ function Moderation({ C, isMobile }) {
   };
   const review = (v, approve, note="") => run("review_license", { p_user: v.user_id, p_submitted_at: v.submitted_at, p_approve: approve, p_note: note });
 
+  const erase = async (d) => {
+    if(!window.confirm(`Eliminar para sempre a conta de ${d.profile?.full_name||"Utilizador"} e todos os seus dados? Não é possível desfazer.`)) return;
+    setBusy(true); setError("");
+    try { await eraseAccount(d.user_id); }
+    catch(err){ console.error(err); setError(err.message); }
+    await load();
+    setBusy(false);
+  };
+
   if(!isAdmin) return null;
-  const SUBS=[{id:"reports",label:`🚩 Denúncias (${reports.length})`},{id:"licenses",label:`🔒 Cédulas (${requests.length})`}];
+  const SUBS=[{id:"reports",label:`🚩 Denúncias (${reports.length})`},{id:"licenses",label:`🔒 Cédulas (${requests.length})`},...(deletions.length||sub==="deletions"?[{id:"deletions",label:`🗑️ Eliminações (${deletions.length})`}]:[])];
   const empty = (text) => <div style={{textAlign:"center",color:C.sub,padding:"30px 0",fontSize:13}}>{text}</div>;
   return (
     <div style={{maxWidth:isMobile?"100%":760,margin:"0 auto"}}>
@@ -5906,6 +5960,18 @@ function Moderation({ C, isMobile }) {
             </div>
             <button onClick={()=>setRejecting(v)} disabled={busy} style={btn(C,"outline",true)}>Recusar</button>
             <button onClick={()=>review(v,true)} disabled={busy} style={btn(C,"primary",true)}>✓ Aprovar</button>
+          </div>
+        ))}
+      </>}
+      {!loading&&sub==="deletions"&&<>
+        {deletions.length===0&&empty("Sem pedidos de eliminação por tratar.")}
+        {deletions.map(d=>(
+          <div key={d.user_id} style={{...card(C),display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+            <div style={{flex:"1 1 200px"}}>
+              <div style={{fontWeight:700,fontSize:14,color:C.text}}>{d.profile?.full_name||"Utilizador"}</div>
+              <div style={{fontSize:11,color:C.sub}}>Pedido em {new Date(d.requested_at).toLocaleDateString("pt-PT")}</div>
+            </div>
+            <button onClick={()=>erase(d)} disabled={busy} style={{...btn(C,"danger",true),opacity:busy?0.5:1}}>{busy?"A eliminar…":"Eliminar conta"}</button>
           </div>
         ))}
       </>}
