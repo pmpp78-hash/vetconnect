@@ -5518,7 +5518,7 @@ function VideoCall({ C, room, lang, onClose }) {
   }, [room.url, room.token]);
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={room.title} style={{position:"fixed",inset:0,zIndex:900,background:"#0F1923",display:"flex",flexDirection:"column"}}>
+    <div role="dialog" aria-modal="true" aria-label={room.title} style={{position:"fixed",inset:0,zIndex:900,background:"#0F1923",fontFamily:"'Inter','Segoe UI',sans-serif",display:"flex",flexDirection:"column"}}>
       <div style={{display:"flex",alignItems:"center",gap:10,padding:"8px 14px",color:"#fff",flexShrink:0}}>
         <div style={{flex:1,minWidth:0,fontWeight:700,fontSize:13,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{room.title}</div>
         {room.kind==="quick"&&<button onClick={()=>navigator.clipboard?.writeText(quickRoomLink(room.id)).then(()=>setCopied(true))}
