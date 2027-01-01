@@ -16,7 +16,7 @@ vetconnect/
 │   ├── main.jsx                ← Entry point
 │   ├── App.jsx                 ← App completa (~5300 linhas)
 │   └── lib/supabase.js         ← Cliente Supabase
-├── supabase/migrations/        ← SQL da base de dados 0001–0019 (correr por ordem no Supabase)
+├── supabase/migrations/        ← SQL da base de dados 0001–0020 (correr por ordem no Supabase)
 ├── index.html                  ← HTML template
 ├── package.json
 ├── vite.config.js
@@ -73,7 +73,7 @@ Marque cada variável para Production, Preview e Development.
 
 1. Cria um projecto em [supabase.com](https://supabase.com).
 2. Copia o **Project URL** e a **anon public key** de Settings → API para as variáveis acima.
-3. Abre o SQL Editor do Supabase e corre **todos** os ficheiros de `supabase/migrations/` por ordem, de `0001_profiles.sql` até `0019_moderation_and_verification.sql`. Cada ficheiro depende dos anteriores, e a aplicação não funciona corretamente sem eles.
+3. Abre o SQL Editor do Supabase e corre **todos** os ficheiros de `supabase/migrations/` por ordem, de `0001_profiles.sql` até `0020_account_deletion.sql`. Cada ficheiro depende dos anteriores, e a aplicação não funciona corretamente sem eles.
    Depois, define quem modera: o comando está no início do ficheiro `0019`. Só os administradores veem o ecrã **Moderação**.
 4. (Opcional) Para permitir "Entrar com Google", activa o provider em Authentication → Providers.
 
@@ -152,9 +152,8 @@ O certificado SSL é gerado automaticamente.
 1. **Proteger as rotas de IA** — exigir sessão Supabase válida em `/api/diagnosis` e `/api/jobs-report`, restringir o CORS com `ALLOWED_ORIGIN` e limitar o tamanho dos campos de entrada
 2. **Rate limiting** — limitar pedidos por utilizador nas rotas de IA (ex: Upstash)
 3. **Corrigir a RLS de `conversation_participants`** — impedir que um utilizador se insira numa conversa alheia (ver `CLAUDE.md`)
-4. **Eliminação de contas** — processar os pedidos de `account_deletion_requests` com uma função server-side com service role
-5. **Storage** — fotos e vídeos já estão em Supabase Storage (bucket `post-media`); avaliar URLs assinados e limites de tamanho
-6. **Analytics** — Vercel Analytics (incluído) ou Plausible
+4. **Storage** — fotos e vídeos já estão em Supabase Storage (bucket `post-media`); avaliar URLs assinados e limites de tamanho
+5. **Analytics** — Vercel Analytics (incluído) ou Plausible
 
 ---
 

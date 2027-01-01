@@ -12,7 +12,7 @@ src/App.jsx                 — the entire UI (theme, i18n, every tab, Settings,
 src/lib/supabase.js         — Supabase client singleton (anon key)
 api/diagnosis.js            — POST /api/diagnosis (differential diagnosis, 4 providers)
 api/jobs-report.js          — POST /api/jobs-report (job-market report, 4 providers)
-supabase/migrations/0001…0019 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
+supabase/migrations/0001…0020 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
 vercel.json / vite.config.js / env.example
 ```
 
@@ -65,7 +65,7 @@ Patterns in the schema:
 - Notifications are created only by `SECURITY DEFINER` triggers. Clients have no insert policy on `notifications`.
 - Live-event status ("live" / "upcoming") is never stored. It is derived from `scheduled_at` and `duration_minutes` on the client.
 - `profiles.directory_visible` hides a user from people search and the specialists map. `profiles.settings` (jsonb) holds that user's preferences. Both are written by the owner through `profiles_update_own`.
-- `account_deletion_requests` accepts client inserts only. Actually deleting an auth user needs the service-role key on the server, which doesn't exist in this repo yet.
+- Account deletion (0020): `eraseAccount()` calls `prepare_account_deletion()`, removes the files through the Storage API, then calls `delete_account()`, which deletes the `auth.users` row and cascades. Own account needs a login under 10 minutes old; admins can only process rows in `account_deletion_requests`, which the UI no longer creates. Any new foreign key to `profiles` must say what happens on delete, and must not take other people's content with it.
 - Moderation (0019): `reports` are created only through `report_content()` and closed through `resolve_reports()`. `license_verifications` is written only by `submit_license()` / `review_license()`, and the badge (`verified_user_ids()`) drops if the name or licence changes. Never store verification state in `profiles`, because its owner can write every column.
 - Blocks are mutual and enforced by `restrictive` policies using `author_id not in (select blocked_user_ids())`. A new table with user content needs the same policy, plus a `report_content()` / `resolve_reports()` branch. Group chats are not affected.
 - `admins` has no client writes; add rows in the SQL editor. Suspending an account is done in the Supabase dashboard.
@@ -77,13 +77,13 @@ Patterns in the schema:
 Don't assume these are safe, and check them before relying on the surrounding code:
 
 - `meeting_participants` lets any user add themselves; meetings are public by design.
-- Settings options that are stored but have no effect yet: email digests and live-event notifications (no sender or reminder job) and account deletion (a request is recorded, but nothing processes it).
+- Settings options that are stored but have no effect yet: email digests and live-event notifications (no sender or reminder job).
 - Supplier requests (contact, quote, order) and supplier applications are saved, but nothing forwards them to suppliers or reviews them. Approval and status changes happen directly in the database. Approving an application does not publish the supplier, because the catalogue is the static `SUPPLIERS` list.
 - Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn, meeting "Detalhes", and the meeting room links ("Entrar", "Nova reunião").
 - Other users' profile photos are not shown yet. The queries behind posts, messages, the specialists map and the notification list do not select `avatar_url`. Only the signed-in user's own avatar uses the `Avatar` component with a photo.
 
 ## Gotchas
 
-- **Migrations are not applied automatically.** A new migration only takes effect after you run it in the Supabase SQL editor. Each of 0013–0016 backs a feature: 0013 certifications, 0014 settings columns and deletion requests, 0015 supplier applications, 0016 follows, supplier requests and CV columns, 0019 moderation and licence verification. The matching UI writes fail until their migration has run.
+- **Migrations are not applied automatically.** A new migration only takes effect after you run it in the Supabase SQL editor. Each of 0013–0016 backs a feature: 0013 certifications, 0014 settings columns and deletion requests, 0015 supplier applications, 0016 follows, supplier requests and CV columns, 0019 moderation and licence verification, 0020 account deletion. The matching UI writes fail until their migration has run.
 - `README.md` is the Portuguese deployment guide. It is the only place that documents the Vercel steps.
 - The previous Supabase/Vercel multi-file architecture (`src/components/`, `src/lib/db.js`, `api/_anthropic.js`) exists only in git history, before commit `16dbeae`. Use `git show ab3f2fd:<path>` to read it.
