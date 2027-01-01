@@ -44,7 +44,8 @@ Everything is one file, styled with inline style objects. There is no CSS framew
 - **Persistence**: `usePersistentState` stores `vc_dark`, `vc_lang` and `vc_beta_dismissed` in `localStorage`, per browser.
 - **Own content**: authors edit and delete their posts, cases, jobs, listings, courses and events through `OwnerActions` + `EditModal`, backed by `updateRow` / `confirmDeleteRow`. Ownership is enforced by RLS; the UI only hides the buttons. Deleting a post also removes its files from `post-media`.
 - **Moderation**: `ModCtx` carries `isAdmin`, `blockedIds`, `blockUser`, `reloadBlocks`. `ContentMenu` ("⋯") goes on any content by someone else; `VerifiedBadge` goes next to a name. The `Moderation` tab only appears for rows in `admins`.
-- **Not real**: live video and calls. `Learn`'s watch screen and the `meet.vetconnect.pt` room links are placeholders, because no streaming or calling service is integrated.
+- **Calls**: open on the public `meet.jit.si` in a new tab; the owner chose to keep Jitsi. Always go through `askToOpen()` in `Community`, which explains that the first person must sign in on Jitsi and opens the tab from a click. Do not embed it: embedded calls are cut after 5 minutes.
+- **Not real**: live streaming. `Learn`'s watch screen has chat but no video.
 
 ## Data access and RLS
 
@@ -79,7 +80,7 @@ Don't assume these are safe, and check them before relying on the surrounding co
 - `meeting_participants` lets any user add themselves; meetings are public by design.
 - Settings options that are stored but have no effect yet: email digests and live-event notifications (no sender or reminder job).
 - Supplier requests (contact, quote, order) and supplier applications are saved, but nothing forwards them to suppliers or reviews them. Approval and status changes happen directly in the database. Approving an application does not publish the supplier, because the catalogue is the static `SUPPLIERS` list.
-- Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn, meeting "Detalhes", and the meeting room links ("Entrar", "Nova reunião").
+- Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn.
 - Other users' profile photos are not shown yet. The queries behind posts, messages, the specialists map and the notification list do not select `avatar_url`. Only the signed-in user's own avatar uses the `Avatar` component with a photo.
 
 ## Gotchas
