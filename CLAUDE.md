@@ -41,7 +41,8 @@ Everything is one file, styled with inline style objects. There is no CSS framew
 - **Notifications**: `notifications` rows arrive through a realtime subscription in `VetConnect()` and are shown in `NotifPanel` and as toasts. The browser `Notification` is gated by `profile.settings.notif_push`, read through `notifPrefsRef` because the subscription is set up once per user.
 - **AI calls**: `AIDiagnosis` posts to `/api/diagnosis` and `Market`'s report modal posts to `/api/jobs-report`. Both send `provider` (`anthropic` default, `gemini`, `openai`, `deepseek`). The response echoes `provider`, and a diagnosis is stored in `diagnosis_history.result`. Errors carry `.status` and `{error: string}`.
 - **Mock data**: only reference/catalog content remains (`SUPPLIERS`, `DRUGS`, `PROTOCOLS`, `SYMPTOMS`, `LEARN_ADS`, lab panel definitions). Everything that represents user or clinical activity reads from Supabase.
-- **Persistence gap**: `usePersistentState` uses `window.storage`, which exists only in the Claude.ai artifact sandbox. In the Vercel build it is `undefined`, so `vc_dark`, `vc_lang` and `vc_beta_dismissed` silently don't persist. Use `localStorage` (with try/catch) for these.
+- **Persistence**: `usePersistentState` stores `vc_dark`, `vc_lang` and `vc_beta_dismissed` in `localStorage`, per browser.
+- **Own content**: authors edit and delete their posts, cases, jobs, listings, courses and events through `OwnerActions` + `EditModal`, backed by `updateRow` / `confirmDeleteRow`. Ownership is enforced by RLS; the UI only hides the buttons. Deleting a post also removes its files from `post-media`.
 - **Not real**: live video and calls. `Learn`'s watch screen and the `meet.vetconnect.pt` room links are placeholders, because no streaming or calling service is integrated.
 
 ## Data access and RLS
