@@ -12,7 +12,7 @@ src/App.jsx                 — the entire UI (theme, i18n, every tab, Settings,
 src/lib/supabase.js         — Supabase client singleton (anon key)
 api/diagnosis.js            — POST /api/diagnosis (differential diagnosis, 4 providers)
 api/jobs-report.js          — POST /api/jobs-report (job-market report, 4 providers)
-supabase/migrations/0001…0018 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
+supabase/migrations/0001…0019 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
 vercel.json / vite.config.js / env.example
 ```
 
@@ -43,6 +43,7 @@ Everything is one file, styled with inline style objects. There is no CSS framew
 - **Mock data**: only reference/catalog content remains (`SUPPLIERS`, `DRUGS`, `PROTOCOLS`, `SYMPTOMS`, `LEARN_ADS`, lab panel definitions). Everything that represents user or clinical activity reads from Supabase.
 - **Persistence**: `usePersistentState` stores `vc_dark`, `vc_lang` and `vc_beta_dismissed` in `localStorage`, per browser.
 - **Own content**: authors edit and delete their posts, cases, jobs, listings, courses and events through `OwnerActions` + `EditModal`, backed by `updateRow` / `confirmDeleteRow`. Ownership is enforced by RLS; the UI only hides the buttons. Deleting a post also removes its files from `post-media`.
+- **Moderation**: `ModCtx` carries `isAdmin`, `blockedIds`, `blockUser`, `reloadBlocks`. `ContentMenu` ("⋯") goes on any content by someone else; `VerifiedBadge` goes next to a name. The `Moderation` tab only appears for rows in `admins`.
 - **Not real**: live video and calls. `Learn`'s watch screen and the `meet.vetconnect.pt` room links are placeholders, because no streaming or calling service is integrated.
 
 ## Data access and RLS
@@ -65,6 +66,9 @@ Patterns in the schema:
 - Live-event status ("live" / "upcoming") is never stored. It is derived from `scheduled_at` and `duration_minutes` on the client.
 - `profiles.directory_visible` hides a user from people search and the specialists map. `profiles.settings` (jsonb) holds that user's preferences. Both are written by the owner through `profiles_update_own`.
 - `account_deletion_requests` accepts client inserts only. Actually deleting an auth user needs the service-role key on the server, which doesn't exist in this repo yet.
+- Moderation (0019): `reports` are created only through `report_content()` and closed through `resolve_reports()`. `license_verifications` is written only by `submit_license()` / `review_license()`, and the badge (`verified_user_ids()`) drops if the name or licence changes. Never store verification state in `profiles`, because its owner can write every column.
+- Blocks are mutual and enforced by `restrictive` policies using `author_id not in (select blocked_user_ids())`. A new table with user content needs the same policy, plus a `report_content()` / `resolve_reports()` branch. Group chats are not affected.
+- `admins` has no client writes; add rows in the SQL editor. Suspending an account is done in the Supabase dashboard.
 - Storage: public bucket `post-media`. Uploads go under `${auth.uid()}/…`, and public read is deliberate because the UI uses plain `<img>`/`<video>` tags. Post media, chat attachments, profile photos (`avatar-*`) and CVs (`cv-*`) all live here. Replacing or removing a photo or CV deletes the previous file.
 - `supplier_id` in `supplier_requests` refers to the static `SUPPLIERS` list in the code, not to a table, so there is no foreign key.
 
@@ -73,13 +77,13 @@ Patterns in the schema:
 Don't assume these are safe, and check them before relying on the surrounding code:
 
 - `meeting_participants` lets any user add themselves; meetings are public by design.
-- Settings options that are stored but have no effect yet: email digests and live-event notifications (no sender or reminder job), identity verification (a submission is recorded, but there is no review or "verified" state), and account deletion (a request is recorded, but nothing processes it).
+- Settings options that are stored but have no effect yet: email digests and live-event notifications (no sender or reminder job) and account deletion (a request is recorded, but nothing processes it).
 - Supplier requests (contact, quote, order) and supplier applications are saved, but nothing forwards them to suppliers or reviews them. Approval and status changes happen directly in the database. Approving an application does not publish the supplier, because the catalogue is the static `SUPPLIERS` list.
 - Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn, meeting "Detalhes", and the meeting room links ("Entrar", "Nova reunião").
 - Other users' profile photos are not shown yet. The queries behind posts, messages, the specialists map and the notification list do not select `avatar_url`. Only the signed-in user's own avatar uses the `Avatar` component with a photo.
 
 ## Gotchas
 
-- **Migrations are not applied automatically.** A new migration only takes effect after you run it in the Supabase SQL editor. Each of 0013–0016 backs a feature: 0013 certifications, 0014 settings columns and deletion requests, 0015 supplier applications, 0016 follows, supplier requests and CV columns. The matching UI writes fail until their migration has run.
+- **Migrations are not applied automatically.** A new migration only takes effect after you run it in the Supabase SQL editor. Each of 0013–0016 backs a feature: 0013 certifications, 0014 settings columns and deletion requests, 0015 supplier applications, 0016 follows, supplier requests and CV columns, 0019 moderation and licence verification. The matching UI writes fail until their migration has run.
 - `README.md` is the Portuguese deployment guide. It is the only place that documents the Vercel steps.
 - The previous Supabase/Vercel multi-file architecture (`src/components/`, `src/lib/db.js`, `api/_anthropic.js`) exists only in git history, before commit `16dbeae`. Use `git show ab3f2fd:<path>` to read it.

@@ -54,6 +54,8 @@ function usePersistentState(key, initial) {
 
 const DarkCtx = createContext({ dark: false, toggle: () => {} });
 const LangCtx = createContext({ lang: "pt", t: k => k });
+// Blocks and admin status of the signed-in user (migration 0019)
+const ModCtx = createContext({ isAdmin: false, blockedIds: [], blockUser: async () => false, reloadBlocks: async () => {} });
 function useLang() { return useContext(LangCtx); }
 
 const Icon = ({ d, size = 20, color = "currentColor", sw = 2 }) => (
@@ -61,6 +63,7 @@ const Icon = ({ d, size = 20, color = "currentColor", sw = 2 }) => (
 );
 
 const ic = {
+  shield:"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
   home:"M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10",
   user:"M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
   msg:"M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
@@ -580,6 +583,7 @@ function SearchSection({title,color,icon,children}){
   return <div><div style={{padding:"8px 20px",background:`${color}12`,fontSize:11,fontWeight:700,color,display:"flex",alignItems:"center",gap:6}}><span>{icon}</span>{title}</div>{children}</div>;
 }
 function SearchHub({ query, onClose, C, t, setMainTab }) {
+  const { blockedIds } = useContext(ModCtx);
   const q = query.toLowerCase();
   const [vets, setVets] = useState([]);
   const [cases, setCases] = useState([]);
@@ -598,14 +602,13 @@ function SearchHub({ query, onClose, C, t, setMainTab }) {
         .limit(10);
       if(cancelled) return;
       if(error){ console.error(error); setVets([]); }
-      else setVets((data||[]).map(p => ({
+      else setVets((data||[]).filter(p=>!blockedIds.includes(p.id)).map(p => ({
         id: p.id,
         name: p.full_name || "Utilizador",
         avatar: initialsOf(p.full_name),
         spec: p.specialty || "",
         country: p.country || "",
         online: false,
-        verified: false,
       })));
 
       const { data: caseData, error: caseErr } = await supabase
@@ -653,7 +656,7 @@ function SearchHub({ query, onClose, C, t, setMainTab }) {
               setMainTab("community"); onClose();
             }} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 20px",cursor:"pointer",borderBottom:`1px solid ${C.border}`}}>
             <div style={ava(C,34,u.online)}>{u.avatar}</div>
-            <div><div style={{fontWeight:600,fontSize:13,color:C.text}}>{u.name}{u.verified&&" ✅"}</div><div style={{fontSize:11,color:C.sub}}>{u.spec} · {u.country}</div></div>
+            <div><div style={{fontWeight:600,fontSize:13,color:C.text}}>{u.name}<VerifiedBadge userId={u.id}/></div><div style={{fontSize:11,color:C.sub}}>{u.spec} · {u.country}</div></div>
           </div>)}
         </SearchSection>}
         {cases.length>0&&<SearchSection title={`${t("results_cases")} (${cases.length})`} color={C.purple} icon="🔬">
@@ -699,11 +702,11 @@ function NotifPanel({ onClose, C, t, isMobile, notifs, setNotifs, setMainTab, me
   };
   const unread = notifs.filter(n=>!n.read).length;
   const filtered = filter==="unread"?notifs.filter(n=>!n.read):notifs;
-  const notifIcons = {like:"❤️",comment:"💬",case_comment:"🩺",msg:"✉️"};
+  const notifIcons = {like:"❤️",comment:"💬",case_comment:"🩺",msg:"✉️",verification:"🔒",moderation:"🛡️"};
 
   const TAB_MAP = {
     like:"home", comment:"home", case_comment:"clinic",
-    msg:"community",
+    msg:"community", verification:"settings",
   };
 
   const handleClick = (n) => {
@@ -749,7 +752,7 @@ function NotifPanel({ onClose, C, t, isMobile, notifs, setNotifs, setMainTab, me
                 {n.target&&<div style={{fontSize:11,color:C.sub,marginTop:2,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{n.target}</div>}
                 <div style={{display:"flex",alignItems:"center",gap:8,marginTop:4}}>
                   <span style={{fontSize:10,color:C.sub}}>{n.time}</span>
-                  {TAB_MAP[n.type]&&<span style={{fontSize:10,color:C.teal,fontWeight:600}}>→ {({home:"Feed",community:"Mensagens",learn:"Formação",market:"Mercado",clinic:"Clínica"})[TAB_MAP[n.type]]}</span>}
+                  {TAB_MAP[n.type]&&<span style={{fontSize:10,color:C.teal,fontWeight:600}}>→ {({home:"Feed",community:"Mensagens",learn:"Formação",market:"Mercado",clinic:"Clínica",settings:"Definições"})[TAB_MAP[n.type]]}</span>}
                 </div>
               </div>
               <div style={{display:"flex",flexDirection:"column",gap:6,alignItems:"flex-end",flexShrink:0}}>
@@ -901,6 +904,101 @@ function OwnerActions({ C, onEdit, onDelete, what }) {
       <button onClick={e=>{e.stopPropagation();onEdit();}} aria-label={`Editar ${what}`} title="Editar" style={style}>✏️</button>
       <button onClick={e=>{e.stopPropagation();onDelete();}} aria-label={`Apagar ${what}`} title="Apagar" style={style}>🗑️</button>
     </div>
+  );
+}
+
+// ── Verified badge ────────────────────────────────────────────────────────────
+// Ids asked for in the same tick share one request.
+let verifiedBatch = null;
+const fetchVerified = (id) => {
+  if(!verifiedBatch){
+    const ids = new Set();
+    const result = new Promise(resolve => setTimeout(async () => {
+      verifiedBatch = null;
+      const { data, error } = await supabase.rpc("verified_user_ids", { ids: [...ids] });
+      resolve(new Set(error ? [] : data));
+    }, 30));
+    verifiedBatch = { ids, result };
+  }
+  verifiedBatch.ids.add(id);
+  return verifiedBatch.result.then(set => set.has(id));
+};
+function VerifiedBadge({ userId }) {
+  const [verified, setVerified] = useState(false);
+  useEffect(() => {
+    if(!userId) return;
+    let cancelled = false;
+    fetchVerified(userId).then(v => { if(!cancelled) setVerified(v); });
+    return () => { cancelled = true; };
+  }, [userId]);
+  return verified ? <span role="img" aria-label="Cédula verificada" title="Cédula verificada" style={{marginLeft:4,fontSize:"0.9em"}}>✅</span> : null;
+}
+
+// ── Report / block ────────────────────────────────────────────────────────────
+const REPORT_REASONS = {
+  spam:"Spam ou publicidade", abuse:"Assédio ou linguagem ofensiva", privacy:"Expõe dados pessoais de clientes ou colegas",
+  misinformation:"Informação clínica perigosa", fraud:"Fraude ou burla", other:"Outro motivo",
+};
+const REPORT_TARGETS = {
+  post:"Publicação", post_comment:"Comentário", soap_case:"Caso clínico", soap_case_comment:"Comentário clínico",
+  job:"Vaga", market_item:"Anúncio", course:"Formação", live_event:"Evento", profile:"Perfil",
+};
+// "⋯" shown on other people's content. type: a REPORT_TARGETS key.
+function ContentMenu({ C, type, id, userId, userName, small }) {
+  const { blockUser } = useContext(ModCtx);
+  const [step, setStep] = useState(null); // null | "menu" | "report" | "sent"
+  const [reason, setReason] = useState("");
+  const [details, setDetails] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const what = REPORT_TARGETS[type].toLowerCase();
+  const close = () => { setStep(null); setReason(""); setDetails(""); setError(""); };
+  const send = async () => {
+    setBusy(true); setError("");
+    const { error: err } = await supabase.rpc("report_content", { p_type: type, p_target: id, p_reason: reason, p_details: details.trim() });
+    setBusy(false);
+    if(err){ console.error(err); setError(err.message); return; }
+    setStep("sent");
+  };
+  const block = async () => {
+    setBusy(true); setError("");
+    const err = await blockUser(userId, userName);
+    if(err){ setError(err); setBusy(false); }
+  };
+  const option = {...btn(C,"outline"),justifyContent:"flex-start",width:"100%"};
+  return (
+    <span onClick={e=>e.stopPropagation()} style={{flexShrink:0,cursor:"default"}}>
+      <button onClick={()=>setStep("menu")} aria-label={`Opções: ${what}`} title="Denunciar ou bloquear"
+        style={{background:"none",border:small?"none":`1px solid ${C.border}`,borderRadius:8,padding:small?"0 4px":"5px 9px",cursor:"pointer",fontSize:small?13:12,lineHeight:1.2,color:C.sub}}>⋯</button>
+      {step&&(
+        <SettingsModal C={C} title={step==="menu"?"Opções":`Denunciar ${what}`} onClose={close} closeOnBackdrop={step!=="report"}>
+          {step==="menu"&&<>
+            <button onClick={()=>setStep("report")} style={option}>🚩 Denunciar {what}</button>
+            <button onClick={block} disabled={busy} style={{...option,color:C.rose,borderColor:C.rose,opacity:busy?0.5:1}}>🚫 Bloquear {userName||"utilizador"}</button>
+          </>}
+          {step==="report"&&<>
+            <div role="radiogroup" aria-label="Motivo" style={{display:"flex",flexDirection:"column",gap:8}}>
+              {Object.entries(REPORT_REASONS).map(([key,label])=>(
+                <label key={key} style={{display:"flex",gap:8,alignItems:"center",fontSize:13,color:C.text,cursor:"pointer"}}>
+                  <input type="radio" name={`reason-${id}`} checked={reason===key} onChange={()=>setReason(key)}/>{label}
+                </label>
+              ))}
+            </div>
+            <textarea value={details} onChange={e=>setDetails(e.target.value)} maxLength={1000} rows={3} placeholder="Detalhes (opcional)" style={{...inp(C),fontSize:13,resize:"vertical"}}/>
+            <div style={{fontSize:11,color:C.sub}}>O autor não fica a saber quem denunciou.</div>
+            <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
+              <button onClick={close} style={btn(C,"outline",true)}>Cancelar</button>
+              <button onClick={send} disabled={!reason||busy} style={{...btn(C,"danger",true),opacity:!reason||busy?0.5:1}}>{busy?"A enviar…":"Enviar denúncia"}</button>
+            </div>
+          </>}
+          {step==="sent"&&<>
+            <div role="status" style={{fontSize:13,color:C.text,lineHeight:1.6}}>✓ Denúncia enviada. A equipa VetConnect vai analisá-la.</div>
+            <div style={{display:"flex",justifyContent:"flex-end"}}><button onClick={close} style={btn(C,"primary",true)}>Fechar</button></div>
+          </>}
+          {error&&<div role="alert" style={{fontSize:12,color:C.rose}}>⚠️ {error}</div>}
+        </SettingsModal>
+      )}
+    </span>
   );
 }
 
@@ -1256,17 +1354,20 @@ function Home({ C, t, isMobile, setMainTab, me }) {
             <div style={{display:"flex",alignItems:"flex-start",gap:10,marginBottom:12}}>
               <div style={ava(C,isMobile?36:42,p.user.online)}>{p.user.avatar}</div>
               <div style={{flex:1,minWidth:0}}>
-                <div style={{fontWeight:700,fontSize:isMobile?13:14,color:C.text}}>{p.user.name}{p.user.verified&&" ✅"}</div>
+                <div style={{fontWeight:700,fontSize:isMobile?13:14,color:C.text}}>{p.user.name}<VerifiedBadge userId={p.user.id}/></div>
                 <div style={{fontSize:11,color:C.sub,marginBottom:p.type!=="post"?5:0}}>{p.user.spec} · {p.time}</div>
                 {p.type!=="post"&&<span style={tag(typeColor[p.type]||C.sub)}>{typeLabel[p.type]||""}</span>}
               </div>
               {p.user.id===me.id?(
                 <OwnerActions C={C} what="publicação" onEdit={()=>setEditPost(p)} onDelete={()=>deletePost(p)}/>
               ):(
-                <button onClick={()=>toggleFollow(p.user.id)}
-                  style={{...btn(C,following.includes(p.user.id)?"primary":"outline",true),fontSize:11,flexShrink:0,marginTop:2}}>
-                  {following.includes(p.user.id)?"✓ A seguir":t("follow")}
-                </button>
+                <div style={{display:"flex",gap:6,alignItems:"center",flexShrink:0}}>
+                  <button onClick={()=>toggleFollow(p.user.id)}
+                    style={{...btn(C,following.includes(p.user.id)?"primary":"outline",true),fontSize:11}}>
+                    {following.includes(p.user.id)?"✓ A seguir":t("follow")}
+                  </button>
+                  <ContentMenu C={C} type="post" id={p.id} userId={p.user.id} userName={p.user.name}/>
+                </div>
               )}
             </div>
             <div style={{fontSize:isMobile?13:14,lineHeight:1.65,color:C.text,marginBottom:12}}>{p.content}</div>
@@ -1344,10 +1445,11 @@ function Home({ C, t, isMobile, setMainTab, me }) {
                       <div style={ava(C,32)}>{c.user.avatar}</div>
                       <div style={{flex:1,background:C.bg,borderRadius:10,padding:"9px 12px"}}>
                         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}>
-                          <span style={{fontWeight:700,fontSize:12,color:C.text}}>{c.user.name}</span>
+                          <span style={{fontWeight:700,fontSize:12,color:C.text}}>{c.user.name}<VerifiedBadge userId={c.authorId}/></span>
                           <span style={{fontSize:10,color:C.sub}}>
                             {c.time}
                             {c.authorId===me.id&&<button onClick={()=>deleteComment(p.id,c.id)} aria-label="Apagar comentário" title="Apagar" style={{background:"none",border:"none",cursor:"pointer",fontSize:12,marginLeft:6,padding:2}}>🗑️</button>}
+                            {c.authorId!==me.id&&<ContentMenu C={C} small type="post_comment" id={c.id} userId={c.authorId} userName={c.user.name}/>}
                           </span>
                         </div>
                         <div style={{fontSize:13,color:C.text,lineHeight:1.55}}>{c.text}</div>
@@ -1402,6 +1504,7 @@ function Home({ C, t, isMobile, setMainTab, me }) {
 // COMMUNITY (Mensagens + Grupos + Reuniões)
 // ══════════════════════════════════════════════════════════════════════════════
 function Community({ C, t, isMobile, me }) {
+  const { blockedIds } = useContext(ModCtx);
   const [sub, setSub] = useState("messages");
   const [sel, setSel] = useState(null);
   const [input, setInput] = useState("");
@@ -1445,9 +1548,11 @@ function Community({ C, t, isMobile, me }) {
   const showList = !isMobile || !sel;
   const showChat = !isMobile || sel;
   const now = () => new Date().toLocaleTimeString("pt-PT",{hour:"2-digit",minute:"2-digit"});
+  const notBlocked = (u) => !blockedIds.includes(u?.id);
+  const visibleConversations = conversations.filter(c=>notBlocked(c.user));
   const filteredConversations = msgSearchActive && msgSearch.trim()
-    ? conversations.filter(c=>c.user.name.toLowerCase().includes(msgSearch.toLowerCase())||c.last.toLowerCase().includes(msgSearch.toLowerCase()))
-    : conversations;
+    ? visibleConversations.filter(c=>c.user.name.toLowerCase().includes(msgSearch.toLowerCase())||c.last.toLowerCase().includes(msgSearch.toLowerCase()))
+    : visibleConversations;
 
   const mapMessageRow = (m) => ({
     id: m.id,
@@ -1557,7 +1662,7 @@ function Community({ C, t, isMobile, me }) {
       let query = supabase.from("profiles").select("id, full_name, specialty").neq("id", me.id).eq("directory_visible", true).limit(20);
       if(newDmSearch.trim()) query = query.ilike("full_name", `%${newDmSearch.trim()}%`);
       const { data, error } = await query;
-      if(!error) setNewDmResults(data||[]);
+      if(!error) setNewDmResults((data||[]).filter(notBlocked));
       setNewDmLoading(false);
     }, 250);
     return () => clearTimeout(handle);
@@ -1584,7 +1689,7 @@ function Community({ C, t, isMobile, me }) {
       let query = supabase.from("profiles").select("id, full_name, specialty").neq("id", me.id).eq("directory_visible", true).limit(20);
       if(newGroupSearch.trim()) query = query.ilike("full_name", `%${newGroupSearch.trim()}%`);
       const { data, error } = await query;
-      if(!error) setNewGroupResults(data||[]);
+      if(!error) setNewGroupResults((data||[]).filter(notBlocked));
       setNewGroupSearchLoading(false);
     }, 250);
     return () => clearTimeout(handle);
@@ -1597,7 +1702,7 @@ function Community({ C, t, isMobile, me }) {
       let query = supabase.from("profiles").select("id, full_name, specialty").neq("id", me.id).eq("directory_visible", true).limit(20);
       if(newMeetingSearch.trim()) query = query.ilike("full_name", `%${newMeetingSearch.trim()}%`);
       const { data, error } = await query;
-      if(!error) setNewMeetingResults(data||[]);
+      if(!error) setNewMeetingResults((data||[]).filter(notBlocked));
       setNewMeetingSearchLoading(false);
     }, 250);
     return () => clearTimeout(handle);
@@ -1694,9 +1799,14 @@ function Community({ C, t, isMobile, me }) {
     const tempId = `tmp-${Date.now()}`;
     setMessages(c=>[...c,{id:tempId,authorId:me.id,from:"me",text,time:now()}]);
     const { data, error } = await supabase.from("messages").insert({ conversation_id: sel.id, author_id: me.id, text }).select().single();
-    if(error){ console.error(error); return; }
+    if(error){ sendFailed(error, tempId); return; }
     setMessages(prev=>prev.map(m=>m.id===tempId?{...m,id:data.id}:m));
     updateThreadPreview(sel.id, { last:text, time:"agora" });
+  };
+  const sendFailed = (error, tempId) => {
+    console.error(error);
+    setMessages(prev=>prev.filter(m=>m.id!==tempId));
+    alert("Não foi possível enviar a mensagem.");
   };
   const handleFile = async (e, type) => {
     const f=e.target.files?.[0]; if(!f||!sel)return;
@@ -1721,7 +1831,7 @@ function Community({ C, t, isMobile, me }) {
       setMessages(prev=>prev.map(m=>m.id===tempId?{...m,id:data.id,previewUrl:pub.publicUrl}:m));
       updateThreadPreview(sel.id, { last:`📎 ${f.name}`, time:"agora" });
     } catch(err) {
-      console.error(err);
+      sendFailed(err, tempId);
     }
   };
 
@@ -1948,7 +2058,7 @@ function Community({ C, t, isMobile, me }) {
                   <div style={ava(C,34,sel.user.online)}>{sel.user.avatar}</div>
                 )}
                 <div style={{flex:1}}>
-                  <div style={{fontWeight:700,fontSize:13,color:C.text}}>{sel.isGroup?sel.name:sel.user.name}</div>
+                  <div style={{fontWeight:700,fontSize:13,color:C.text}}>{sel.isGroup?sel.name:<>{sel.user.name}<VerifiedBadge userId={sel.user.id}/></>}</div>
                   <div style={{fontSize:11,color:sel.isGroup?C.sub:(sel.user.online?C.emerald:C.sub)}}>
                     {sel.isGroup?`${sel.members} membros`:(sel.user.online?t("online"):t("offline"))}
                   </div>
@@ -1958,6 +2068,7 @@ function Community({ C, t, isMobile, me }) {
                   style={{...btn(C,comFb==="videocall"?"primary":"outline",true),fontSize:11}}>
                   <Icon d={ic.cam} size={13} color={comFb==="videocall"?"#fff":C.teal}/>{!isMobile&&(comFb==="videocall"?" A ligar…":"Vídeo")}
                 </button>
+                {!sel.isGroup&&sel.user.id&&<ContentMenu C={C} type="profile" id={sel.user.id} userId={sel.user.id} userName={sel.user.name}/>}
               </div>
               {call&&(
                 <div style={{background:C.night,padding:"22px 20px",display:"flex",flexDirection:"column",alignItems:"center",gap:12,flexShrink:0}}>
@@ -2440,7 +2551,9 @@ function Learn({ C, t, isMobile, me }) {
     if(!await confirmDeleteRow("live_events", ev.id, `Apagar o evento "${ev.title}"? As inscrições também são apagadas. Não é possível desfazer.`)) return;
     setLiveEvents(prev=>prev.filter(e=>e.id!==ev.id));
   };
-  const eventActions = (ev) => ev.hostId===me.id&&<OwnerActions C={C} what="evento" onEdit={()=>setEditEvent(ev)} onDelete={()=>deleteEvent(ev)}/>;
+  const eventActions = (ev) => ev.hostId===me.id
+    ? <OwnerActions C={C} what="evento" onEdit={()=>setEditEvent(ev)} onDelete={()=>deleteEvent(ev)}/>
+    : <ContentMenu C={C} type="live_event" id={ev.id} userId={ev.hostId} userName={ev.speaker}/>;
 
   const [editCourse, setEditCourse] = useState(null);
   const saveCourse = async (v) => {
@@ -2711,7 +2824,9 @@ function Learn({ C, t, isMobile, me }) {
                 <div style={{fontSize:11,color:C.sub,marginBottom:12}}>👥 {c.enrollments} inscrito{c.enrollments!==1?"s":""}</div>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                   <div style={{fontWeight:800,fontSize:17,color:C.teal}}>{c.price}</div>
-                  {c.authorId===me.id&&<OwnerActions C={C} what="curso" onEdit={()=>setEditCourse(c)} onDelete={()=>deleteCourse(c)}/>}
+                  {c.authorId===me.id
+                    ?<OwnerActions C={C} what="curso" onEdit={()=>setEditCourse(c)} onDelete={()=>deleteCourse(c)}/>
+                    :<ContentMenu C={C} type="course" id={c.id} userId={c.authorId} userName={c.author}/>}
                   <button onClick={()=>toggleCourseEnrollment(c.id)} style={{...btn(C,"primary",true),background:enrolledCourses.includes(c.id)?C.emerald:C.teal}}>
                     {enrolledCourses.includes(c.id)?"✓ "+t("enrolled"):"Inscrever"}
                   </button>
@@ -3404,10 +3519,13 @@ function Market({ C, t, isMobile, me, setMainTab }) {
   const CATEGORIES = ["Equipamento","Negócio","Stock"];
   const catC={"Equipamento":C.teal,"Negócio":C.purple,"Stock":C.emerald};
   const SUBS=[{id:"marketplace",label:"🛒 "+t("marketplace")},{id:"jobs",label:"💼 "+t("jobs")},{id:"suppliers",label:"📋 "+t("suppliers")}];
+  const [matchesOnly, setMatchesOnly] = useState(false);
+  const isGoodMatch = (j) => j.match>=80&&j.authorId!==me.id;
+  const goodMatches = jobItems.filter(isGoodMatch).length;
   const filteredJobs = jobItems.filter(j=>{
     const matchText=!jobQuery.text||j.title.toLowerCase().includes(jobQuery.text.toLowerCase())||j.company.toLowerCase().includes(jobQuery.text.toLowerCase());
     const matchLoc=!jobQuery.loc||j.loc.toLowerCase().includes(jobQuery.loc.toLowerCase());
-    return matchText&&matchLoc;
+    return matchText&&matchLoc&&(!matchesOnly||isGoodMatch(j));
   });
 
   const loadJobs = async () => {
@@ -3748,11 +3866,12 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
                   <span style={tag(C.sub)}>{item.cond}</span>
                 </div>
                 <div style={{fontWeight:700,fontSize:isMobile?13:14,color:C.text,marginBottom:4}}>{item.title}</div>
-                <div style={{fontSize:11,color:C.sub,marginBottom:12}}>📍 {item.loc} · {item.seller}</div>
+                <div style={{fontSize:11,color:C.sub,marginBottom:12}}>📍 {item.loc} · {item.seller}<VerifiedBadge userId={item.sellerId}/></div>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8}}>
                   <div style={{fontWeight:800,fontSize:17,color:C.teal}}>{item.price}</div>
                   <div style={{display:"flex",gap:6}}>
                     {item.sellerId===me.id&&<OwnerActions C={C} what="anúncio" onEdit={()=>setEditItem(item)} onDelete={()=>deleteItem(item)}/>}
+                    {item.sellerId!==me.id&&<ContentMenu C={C} type="market_item" id={item.id} userId={item.sellerId} userName={item.seller}/>}
                     {item.sellerId!==me.id&&<button onClick={()=>{setContactItem(item);setContactMsg(`Olá! Tenho interesse no anúncio "${item.title}" (${item.price}). Ainda está disponível?`);setContactSent(false);}} style={btn(C,"outline",true)}>💬 {t("contact")}</button>}
                     <button onClick={()=>setItemDetail(item)} style={btn(C,"primary",true)}>Ver mais</button>
                   </div>
@@ -3908,9 +4027,9 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
             <div style={{fontSize:28}}>🤖</div>
             <div style={{flex:1}}>
               <div style={{fontWeight:800,fontSize:14}}>VetMatch — Matching Inteligente</div>
-              <div style={{fontSize:12,opacity:0.85}}>2 vagas com {">"}80% de compatibilidade com o seu perfil</div>
+              <div style={{fontSize:12,opacity:0.85}}>{jobsLoading?"A comparar vagas com o seu perfil…":goodMatches>0?`${goodMatches} vaga${goodMatches!==1?"s":""} com 80% ou mais de compatibilidade com o seu perfil`:"Ainda sem vagas com 80% ou mais de compatibilidade. Complete a especialidade e os interesses no perfil."}</div>
             </div>
-            <button onClick={()=>setJobsVisible(j=>j+10)} style={{background:"rgba(255,255,255,0.2)",color:"#fff",border:"none",borderRadius:8,padding:"7px 14px",fontSize:12,fontWeight:600,cursor:"pointer",flexShrink:0}}>Ver matches</button>
+            {(goodMatches>0||matchesOnly)&&<button onClick={()=>setMatchesOnly(v=>!v)} style={{background:"rgba(255,255,255,0.2)",color:"#fff",border:"none",borderRadius:8,padding:"7px 14px",fontSize:12,fontWeight:600,cursor:"pointer",flexShrink:0}}>{matchesOnly?"Ver todas":"Ver matches"}</button>}
           </div>
           <div style={{display:"grid",gridTemplateColumns:isMobile?"1fr":"1fr 1fr",gap:8,marginBottom:14}}>
             <SearchBar
@@ -3964,6 +4083,7 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
                   <div style={{fontSize:10,color:C.sub}}>{j.posted}</div>
                 </div>
               </div>
+              {j.desc&&<div style={{fontSize:13,color:C.text,lineHeight:1.6,marginTop:10,whiteSpace:"pre-wrap"}}>{j.desc}</div>}
               <div style={{display:"flex",gap:6,marginTop:12}}>
                 {j.authorId===me.id?(
                   <>
@@ -3982,6 +4102,7 @@ Tom: profissional, directo, útil. Usa emojis com moderação para facilitar a l
                       style={{...btn(C,"primary",true),background:(mktFb===("apply_"+j.id)||appliedJobs.includes(j.id))?C.emerald:C.teal}}>
                       {mktFb===("apply_"+j.id)?"✓ Candidatura enviada!":appliedJobs.includes(j.id)?"✓ Candidatou-se":t("apply")}
                     </button>
+                    <ContentMenu C={C} type="job" id={j.id} userId={j.authorId} userName={`quem publicou (${j.company})`}/>
                   </>
                 )}
               </div>
@@ -4840,7 +4961,7 @@ function SOAPCases({ C, t, isMobile, me }) {
       <div style={card(C)}>
         <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:14,flexWrap:"wrap"}}>
           <div style={ava(C,40,sel.user.online)}>{sel.user.avatar}</div>
-          <div style={{flex:"1 1 180px",minWidth:0}}><div style={{fontWeight:700,fontSize:14,color:C.text}}>{sel.title}</div><div style={{fontSize:11,color:C.sub}}>{sel.user.name} · {sel.species} · {sel.age} · {sel.sex}</div></div>
+          <div style={{flex:"1 1 180px",minWidth:0}}><div style={{fontWeight:700,fontSize:14,color:C.text}}>{sel.title}</div><div style={{fontSize:11,color:C.sub}}>{sel.user.name}<VerifiedBadge userId={sel.user.id}/> · {sel.species} · {sel.age} · {sel.sex}</div></div>
           <span style={tag(sel.status===CASE_RESOLVED?C.emerald:C.amber)}>{sel.status}</span>
           {sel.user.id===me.id&&<>
             <button onClick={()=>toggleResolved(sel)} disabled={statusBusy} style={{...btn(C,"outline",true),opacity:statusBusy?0.5:1}}>
@@ -4848,6 +4969,7 @@ function SOAPCases({ C, t, isMobile, me }) {
             </button>
             <OwnerActions C={C} what="caso" onEdit={()=>setEditCase(sel)} onDelete={()=>deleteCase(sel)}/>
           </>}
+          {sel.user.id!==me.id&&<ContentMenu C={C} type="soap_case" id={sel.id} userId={sel.user.id} userName={sel.user.name}/>}
         </div>
         {caseError&&<div role="alert" style={{fontSize:12,color:C.rose,marginBottom:12}}>⚠️ {caseError}</div>}
         {[{key:"S",label:"S — Subjectivo",color:C.teal},{key:"O",label:"O — Objectivo",color:C.purple},{key:"A",label:"A — Avaliação",color:C.amber},{key:"P",label:"P — Plano",color:C.emerald}].map(sec=>(
@@ -4864,10 +4986,11 @@ function SOAPCases({ C, t, isMobile, me }) {
             <div key={c.id} style={{display:"flex",gap:10,marginBottom:10}}>
               <div style={ava(C,30)}>{c.user.avatar}</div>
               <div style={{flex:1,background:C.bg,borderRadius:8,padding:"8px 12px"}}>
-                <div style={{fontWeight:700,fontSize:11,color:C.text,marginBottom:2}}>{c.user.name} · {c.time}</div>
+                <div style={{fontWeight:700,fontSize:11,color:C.text,marginBottom:2}}>{c.user.name}<VerifiedBadge userId={c.authorId}/> · {c.time}</div>
                 <div style={{fontSize:12,color:C.text}}>{c.text}</div>
               </div>
               {c.authorId===me.id&&<button onClick={()=>deleteCaseComment(sel.id,c.id)} aria-label="Apagar comentário" title="Apagar" style={{background:"none",border:"none",cursor:"pointer",fontSize:12,padding:2}}>🗑️</button>}
+              {c.authorId!==me.id&&<ContentMenu C={C} small type="soap_case_comment" id={c.id} userId={c.authorId} userName={c.user.name}/>}
             </div>
           ))}
           <div style={{display:"flex",gap:10,alignItems:"flex-start"}}>
@@ -4929,7 +5052,7 @@ function SOAPCases({ C, t, isMobile, me }) {
             <div style={ava(C,38,c.user.online)}>{c.user.avatar}</div>
             <div style={{flex:1}}>
               <div style={{fontWeight:700,fontSize:isMobile?13:14,color:C.text,marginBottom:2}}>{c.title}</div>
-              <div style={{fontSize:11,color:C.sub}}>{c.user.name} · {c.species} · {c.age} · {c.date}</div>
+              <div style={{fontSize:11,color:C.sub}}>{c.user.name}<VerifiedBadge userId={c.user.id}/> · {c.species} · {c.age} · {c.date}</div>
             </div>
             <span style={tag(c.status==="Resolvido"?C.emerald:C.amber)}>{c.status}</span>
           </div>
@@ -4945,6 +5068,7 @@ function SOAPCases({ C, t, isMobile, me }) {
 }
 
 function ExpertMap({ C, t, isMobile, me, setMainTab }) {
+  const { blockedIds } = useContext(ModCtx);
   const [specFilter,setSpecFilter]=useState("Todos");
   const [experts,setExperts]=useState([]);
   const [expertsLoading,setExpertsLoading]=useState(true);
@@ -4961,10 +5085,10 @@ function ExpertMap({ C, t, isMobile, me, setMainTab }) {
         .eq("directory_visible", true)
         .order("full_name")
         .limit(100);
-      if(!error) setExperts(data||[]);
+      if(!error) setExperts((data||[]).filter(e=>!blockedIds.includes(e.id)));
       setExpertsLoading(false);
     })();
-  }, [me?.id]);
+  }, [me?.id, blockedIds]);
 
   const specs=["Todos",...Array.from(new Set(experts.map(e=>e.specialty).filter(Boolean)))];
   const filtered=specFilter==="Todos"?experts:experts.filter(e=>e.specialty===specFilter);
@@ -4990,13 +5114,14 @@ function ExpertMap({ C, t, isMobile, me, setMainTab }) {
           <div key={e.id} style={{...card(C,{marginBottom:0}),display:"flex",alignItems:"center",gap:12}}>
             <div style={ava(C,44)}>{initialsOf(e.full_name)}</div>
             <div style={{flex:1}}>
-              <div style={{fontWeight:700,fontSize:13,color:C.text}}>{e.full_name||"Utilizador"}</div>
+              <div style={{fontWeight:700,fontSize:13,color:C.text}}>{e.full_name||"Utilizador"}<VerifiedBadge userId={e.id}/></div>
               <div style={{fontSize:11,color:C.sub}}>{e.specialty||"Sem especialidade"}{e.country?` · 📍 ${e.country}`:""}</div>
             </div>
             <button onClick={()=>contact(e)}
               style={{...btn(C,expertFb===("contact_"+e.id)?"primary":"outline",true),background:expertFb===("contact_"+e.id)?C.emerald:undefined}}>
               {expertFb===("contact_"+e.id)?"✓ Enviado!":"Contactar"}
             </button>
+            <ContentMenu C={C} type="profile" id={e.id} userId={e.id} userName={e.full_name||"Utilizador"}/>
           </div>
         ))}
       </div>
@@ -5203,7 +5328,7 @@ function Profile({ C, t, isMobile, me, profileLoaded, onProfileSaved }) {
             <Avatar C={C} size={isMobile?64:82} src={u.avatarUrl} initials={u.avatar} style={{fontSize:isMobile?22:28,border:`4px solid ${C.surface}`,boxShadow:"0 4px 16px rgba(0,0,0,0.12)"}}/>
             <div style={{flex:1}}>
               <div style={{fontWeight:800,fontSize:isMobile?16:20,color:C.text,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-                {u.name}
+                <span>{u.name}<VerifiedBadge key={`${u.name}|${u.license}`} userId={u.id}/></span>
               </div>
               <div style={{color:C.sub,fontSize:12,marginBottom:4}}>{u.spec}{u.country?" · "+u.country:""}{u.license?" · "+u.license:""}</div>
             </div>
@@ -5416,7 +5541,33 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
 
   const prefs = settings || {};
   const pushOn = prefs.notif_push !== false; // on by default, matching the previous behaviour
-  const licensePending = prefs.license_verification === "pending";
+  const [verification, setVerification] = useState(null); // own license_verifications row
+  const [blockedUsers, setBlockedUsers] = useState([]);
+  const { blockedIds, reloadBlocks } = useContext(ModCtx);
+  const loadVerification = async () => {
+    const { data, error } = await supabase.from("license_verifications").select("full_name, license, status, note").eq("user_id", me.id).maybeSingle();
+    if (error) console.error(error); else setVerification(data);
+  };
+  useEffect(() => { loadVerification(); }, [me.id]);
+  useEffect(() => {
+    (async () => {
+      const { data, error } = await supabase.from("blocks").select("blocked_id, blocked:blocked_id(full_name)").eq("blocker_id", me.id).order("created_at", { ascending: false });
+      if (error) console.error(error); else setBlockedUsers(data||[]);
+    })();
+  }, [me.id, blockedIds]);
+  const unblock = async (id) => {
+    setBusy(true);
+    const { error } = await supabase.from("blocks").delete().eq("blocker_id", me.id).eq("blocked_id", id);
+    if (error) setMsg({ type:"err", text:error.message }); else await reloadBlocks();
+    setBusy(false);
+  };
+
+  // An approval only counts while the name and licence are the ones reviewed
+  const approvalStale = verification?.status==="approved" && (verification.license!==me.license.trim() || verification.full_name!==me.name.trim());
+  const licenseStatus = !verification ? "Cédula não submetida"
+    : verification.status==="pending" ? "Pendente de verificação"
+    : verification.status==="rejected" ? "Recusada — pode corrigir e submeter de novo"
+    : approvalStale ? "Nome ou cédula alterados — submeta de novo" : "✅ Verificada";
 
   const updateProfile = async (fields) => {
     const { error } = await supabase.from("profiles").update(fields).eq("id", me.id);
@@ -5453,12 +5604,12 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
     const license = licenseInput.trim();
     if (!license) return;
     setBusy(true);
-    const ok = await updateProfile({
-      license,
-      settings: { ...prefs, license_verification: "pending", license_submitted_at: new Date().toISOString() },
-    });
+    const { error } = await supabase.rpc("submit_license", { p_license: license });
     setBusy(false);
-    if (ok) { setModal(null); setMsg({ type:"ok", text:"Cédula submetida para verificação." }); }
+    if (error) { setModal(null); setMsg({ type:"err", text:error.message }); return; }
+    onSettingsSaved?.();
+    loadVerification();
+    setModal(null); setMsg({ type:"ok", text:"Cédula submetida para verificação." });
   };
 
   const requestDeletion = async () => {
@@ -5549,7 +5700,7 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
   const sections = [
     {title:"Conta", rows:[
       {icon:"👤", label:t("edit_profile"), sub:"Nome, especialidade, país, cédula, interesses e bio", onClick:()=>setMainTab("profile")},
-      {icon:"🔒", label:"Verificação de Identidade", sub:(licensePending?"Pendente de verificação":"Cédula não submetida")+(me.license?` · ${me.license}`:""), onClick:()=>{ setLicenseInput(me.license||""); setModal("license"); }},
+      {icon:"🔒", label:"Verificação de Identidade", sub:licenseStatus+(me.license?` · ${me.license}`:""), onClick:()=>{ setLicenseInput(me.license||""); setModal("license"); }},
       {icon:"🔑", label:"Alterar Password", sub:"Enviamos um link de redefinição para o seu email", onClick:sendPasswordReset},
     ]},
     {title:"Aparência", rows:[
@@ -5563,6 +5714,7 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
     ]},
     {title:"Privacidade", rows:[
       {icon:"👁", label:"Visível na pesquisa de colegas", sub:directoryVisible?"Aparece em pesquisas e no mapa de especialistas":"Oculto em pesquisas e no mapa de especialistas", toggle:true, value:directoryVisible, onClick:()=>updateProfile({ directory_visible:!directoryVisible })},
+      {icon:"🚫", label:"Utilizadores bloqueados", sub:blockedUsers.length?`${blockedUsers.length} bloqueado${blockedUsers.length!==1?"s":""}`:"Nenhum", onClick:()=>setModal("blocks")},
       {icon:"📦", label:"Exportar os meus dados", sub:busy?"A preparar o ficheiro…":"Descarregar um ficheiro JSON com os seus dados (RGPD)", onClick:exportData},
       {icon:"🗑️", label:"Eliminar conta", sub:"Pedir a eliminação dos seus dados (RGPD)", onClick:()=>{ setDeleteConfirm(""); setModal("delete"); }},
       {icon:"📱", label:"Terminar sessão em todos os dispositivos", sub:"Desliga esta conta em todos os navegadores", onClick:signOutEverywhere},
@@ -5615,12 +5767,27 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
       {modal==="license"&&(
         <SettingsModal C={C} title="🔒 Verificação de Identidade" onClose={()=>setModal(null)}>
           <div style={{fontSize:13,color:C.sub,lineHeight:1.6}}>Introduza o número da sua cédula profissional (OMV/CRMV). Fica pendente até ser verificada.</div>
-          {licensePending&&<div style={{fontSize:12,color:C.amber,fontWeight:600}}>Já submetida — pendente de verificação.</div>}
+          {verification&&<div style={{fontSize:12,color:verification.status==="rejected"?C.rose:verification.status==="approved"&&!approvalStale?C.emerald:C.amber,fontWeight:600}}>
+            {licenseStatus}{verification.status==="rejected"&&verification.note?`. Motivo: ${verification.note}`:""}
+          </div>}
+          {verification?.status==="approved"&&!approvalStale&&<div style={{fontSize:12,color:C.sub}}>Se submeter de novo, o selo fica suspenso até à nova verificação.</div>}
           <input value={licenseInput} onChange={e=>setLicenseInput(e.target.value)} placeholder="ex.: OMV 1234" style={{...inp(C),fontSize:13}}/>
           <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
             <button onClick={()=>setModal(null)} style={btn(C,"outline",true)}>Cancelar</button>
             <button onClick={submitLicense} disabled={busy||!licenseInput.trim()} style={{...btn(C,"primary",true),opacity:(busy||!licenseInput.trim())?0.6:1}}>{busy?"A submeter…":"Submeter"}</button>
           </div>
+        </SettingsModal>
+      )}
+
+      {modal==="blocks"&&(
+        <SettingsModal C={C} title="🚫 Utilizadores bloqueados" onClose={()=>setModal(null)}>
+          {blockedUsers.length===0&&<div style={{fontSize:13,color:C.sub}}>Não bloqueou ninguém.</div>}
+          {blockedUsers.map(b=>(
+            <div key={b.blocked_id} style={{display:"flex",alignItems:"center",gap:10}}>
+              <div style={{flex:1,fontSize:13,fontWeight:600,color:C.text}}>{b.blocked?.full_name||"Utilizador"}</div>
+              <button onClick={()=>unblock(b.blocked_id)} disabled={busy} style={{...btn(C,"outline",true),opacity:busy?0.5:1}}>Desbloquear</button>
+            </div>
+          ))}
         </SettingsModal>
       )}
 
@@ -5633,6 +5800,119 @@ function SettingsScreen({ C, t, isMobile, me, email, settings, directoryVisible,
             <button onClick={requestDeletion} disabled={busy||deleteConfirm!=="ELIMINAR"} style={{...btn(C,"danger",true),opacity:(busy||deleteConfirm!=="ELIMINAR")?0.6:1}}>{busy?"A registar…":"Pedir eliminação"}</button>
           </div>
         </SettingsModal>
+      )}
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MODERATION (admins only — the data is protected by RLS, not by this screen)
+// ══════════════════════════════════════════════════════════════════════════════
+function Moderation({ C, isMobile }) {
+  const { isAdmin } = useContext(ModCtx);
+  const [sub, setSub] = useState("reports");
+  const [reports, setReports] = useState([]);   // open reports grouped by target
+  const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [rejecting, setRejecting] = useState(null);
+
+  const load = async () => {
+    const [rep, ver] = await Promise.all([
+      supabase.from("reports").select("*, reporter:reporter_id(full_name), reported:reported_user_id(full_name)").eq("status", "open").order("created_at").limit(200),
+      supabase.from("license_verifications").select("*, profile:user_id(country, specialty)").eq("status", "pending").order("submitted_at").limit(200),
+    ]);
+    if(rep.error||ver.error){ console.error(rep.error||ver.error); setError("Não foi possível carregar os pedidos."); setLoading(false); return; }
+    const groups = new Map();
+    for(const row of rep.data){
+      const key = `${row.target_type}:${row.target_id}`;
+      if(!groups.has(key)) groups.set(key, { key, type: row.target_type, id: row.target_id, author: row.reported?.full_name||"Utilizador", snapshot: row.snapshot, files: [], items: [] });
+      groups.get(key).items.push(row);
+    }
+    const postIds = [...groups.values()].filter(g=>g.type==="post").map(g=>g.id);
+    if(postIds.length){
+      const { data } = await supabase.from("post_attachments").select("post_id, name, url").in("post_id", postIds);
+      (data||[]).forEach(a=>groups.get(`post:${a.post_id}`).files.push(a));
+    }
+    // Most reported first
+    setReports([...groups.values()].sort((a,b)=>b.items.length-a.items.length));
+    setRequests(ver.data);
+    setLoading(false);
+  };
+  useEffect(() => { if(isAdmin) load(); }, [isAdmin]);
+
+  const run = async (name, args) => {
+    setBusy(true); setError("");
+    const { error: err } = await supabase.rpc(name, args);
+    if(err){ console.error(err); setError(err.message); }
+    await load();
+    setBusy(false);
+    return !err;
+  };
+  const resolve = async (g, action) => {
+    if(action==="removed"&&!window.confirm(`Remover este conteúdo de ${g.author}? O autor é notificado. Não é possível desfazer.`)) return;
+    if(await run("resolve_reports", { p_type: g.type, p_target: g.id, p_action: action }) && action==="removed") removeMediaFiles(g.files.map(f=>f.url));
+  };
+  const review = (v, approve, note="") => run("review_license", { p_user: v.user_id, p_submitted_at: v.submitted_at, p_approve: approve, p_note: note });
+
+  if(!isAdmin) return null;
+  const SUBS=[{id:"reports",label:`🚩 Denúncias (${reports.length})`},{id:"licenses",label:`🔒 Cédulas (${requests.length})`}];
+  const empty = (text) => <div style={{textAlign:"center",color:C.sub,padding:"30px 0",fontSize:13}}>{text}</div>;
+  return (
+    <div style={{maxWidth:isMobile?"100%":760,margin:"0 auto"}}>
+      <div style={{fontWeight:800,fontSize:isMobile?17:20,color:C.text,marginBottom:14}}>🛡️ Moderação</div>
+      <div style={{display:"flex",background:C.bg,borderRadius:10,padding:4,marginBottom:16}}>
+        {SUBS.map(s=><button key={s.id} onClick={()=>setSub(s.id)} style={{flex:1,padding:"8px 10px",borderRadius:8,border:"none",cursor:"pointer",fontWeight:sub===s.id?700:500,fontSize:12,background:sub===s.id?C.surface:"transparent",color:sub===s.id?C.teal:C.sub}}>{s.label}</button>)}
+      </div>
+      {error&&<div role="alert" style={{background:C.rose+"15",border:`1px solid ${C.rose}40`,borderRadius:8,padding:"9px 12px",fontSize:12,color:C.rose,marginBottom:12}}>⚠️ {error}</div>}
+      {loading&&empty("A carregar…")}
+
+      {!loading&&sub==="reports"&&<>
+        {reports.length===0&&empty("Sem denúncias por tratar.")}
+        {reports.map(g=>(
+          <div key={g.key} style={card(C)}>
+            <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginBottom:10}}>
+              <span style={tag(C.purple)}>{REPORT_TARGETS[g.type]}</span>
+              <span style={{fontSize:13,fontWeight:700,color:C.text}}>{g.author}</span>
+              <span style={tag(C.rose)}>{g.items.length} denúncia{g.items.length!==1?"s":""}</span>
+            </div>
+            <div style={{background:C.bg,borderRadius:8,padding:"10px 12px",fontSize:13,color:C.text,lineHeight:1.55,whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:180,overflowY:"auto",marginBottom:10}}>{g.snapshot||"(sem texto)"}</div>
+            {g.files.length>0&&<div style={{display:"flex",gap:10,flexWrap:"wrap",marginBottom:10}}>
+              {g.files.map(f=><a key={f.url} href={f.url} target="_blank" rel="noreferrer" style={{fontSize:12,color:C.teal}}>📎 {f.name||"Anexo"}</a>)}
+            </div>}
+            {g.items.map(i=>(
+              <div key={i.id} style={{fontSize:12,color:C.sub,marginBottom:4,overflowWrap:"anywhere"}}>
+                <strong style={{color:C.text}}>{REPORT_REASONS[i.reason]}</strong> · {i.reporter?.full_name||"Utilizador"} · {timeAgo(i.created_at)}{i.details?` — ${i.details}`:""}
+              </div>
+            ))}
+            <div style={{display:"flex",gap:8,justifyContent:"flex-end",flexWrap:"wrap",marginTop:12}}>
+              <button onClick={()=>resolve(g,"dismissed")} disabled={busy} style={btn(C,"outline",true)}>Ignorar</button>
+              <button onClick={()=>resolve(g,"handled")} disabled={busy} style={btn(C,g.type==="profile"?"primary":"outline",true)}>Marcar como tratada</button>
+              {g.type!=="profile"&&<button onClick={()=>resolve(g,"removed")} disabled={busy} style={btn(C,"danger",true)}>Remover conteúdo</button>}
+            </div>
+          </div>
+        ))}
+      </>}
+
+      {!loading&&sub==="licenses"&&<>
+        {requests.length===0&&empty("Sem cédulas por verificar.")}
+        {requests.map(v=>(
+          <div key={v.user_id} style={{...card(C),display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+            <div style={{flex:"1 1 200px"}}>
+              <div style={{fontWeight:700,fontSize:14,color:C.text}}>{v.full_name}</div>
+              <div style={{fontSize:13,color:C.text}}>Cédula: <strong>{v.license}</strong></div>
+              <div style={{fontSize:11,color:C.sub}}>{[v.profile?.country,v.profile?.specialty,timeAgo(v.submitted_at)].filter(Boolean).join(" · ")}</div>
+            </div>
+            <button onClick={()=>setRejecting(v)} disabled={busy} style={btn(C,"outline",true)}>Recusar</button>
+            <button onClick={()=>review(v,true)} disabled={busy} style={btn(C,"primary",true)}>✓ Aprovar</button>
+          </div>
+        ))}
+      </>}
+      {rejecting&&(
+        <EditModal C={C} title={`Recusar cédula de ${rejecting.full_name}`} onClose={()=>setRejecting(null)}
+          fields={[{key:"note",label:"Motivo (o utilizador vê este texto)",type:"textarea",required:true}]} initial={{note:""}}
+          onSave={async ({note})=>{ await review(rejecting,false,note); }}/>
       )}
     </div>
   );
@@ -5657,13 +5937,16 @@ const NOTIF_ACTIONS = {
   comment: "comentou na sua publicação",
   case_comment: "comentou no seu caso clínico",
   msg: "enviou-lhe uma mensagem",
+  verification: "respondeu ao pedido de verificação da cédula",
+  moderation: "removeu conteúdo seu",
 };
-const NOTIF_COLORS = { like:"#E05C6A", comment:"#0D7377", case_comment:"#6C3FC7", msg:"#E8A838" };
+const SYSTEM_NOTIFS = ["verification","moderation"]; // sent by the team, no actor
+const NOTIF_COLORS = { like:"#E05C6A", comment:"#0D7377", case_comment:"#6C3FC7", msg:"#E8A838", verification:"#0D7377", moderation:"#E05C6A" };
 const mapNotifRow = (row) => ({
   id: row.id,
   type: row.type,
-  user: row.actor?.full_name || "Alguém",
-  avatar: initialsOf(row.actor?.full_name),
+  user: SYSTEM_NOTIFS.includes(row.type) ? "VetConnect" : row.actor?.full_name || "Alguém",
+  avatar: SYSTEM_NOTIFS.includes(row.type) ? "VC" : initialsOf(row.actor?.full_name),
   action: NOTIF_ACTIONS[row.type] || "",
   target: row.target || "",
   time: timeAgo(row.created_at),
@@ -5698,6 +5981,37 @@ export default function VetConnect() {
 
   const signOut = () => supabase.auth.signOut();
 
+  // ── Blocks and admin status ──────────────────────────────────────────────
+  const userId = session?.user?.id;
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [blockedIds, setBlockedIds] = useState([]);
+  const [blockVersion, setBlockVersion] = useState(0); // remounts the tab, so lists reload without the blocked user
+  const reloadBlocks = async () => {
+    const { data, error } = await supabase.rpc("blocked_user_ids");
+    if(error){ console.error(error); return; }
+    setBlockedIds(data||[]);
+  };
+  useEffect(() => {
+    setIsAdmin(false); setBlockedIds([]);
+    if(!userId) return;
+    let cancelled = false;
+    reloadBlocks();
+    supabase.rpc("is_admin").then(({ data, error }) => {
+      if(error) console.error(error);
+      else if(!cancelled) setIsAdmin(data===true);
+    });
+    return () => { cancelled = true; };
+  }, [userId]);
+  // Resolves to a message to show, or null once blocked
+  const blockUser = async (id, name) => {
+    if(!window.confirm(`Bloquear ${name||"este utilizador"}? Deixam de ver o conteúdo um do outro e de trocar mensagens diretas. Pode desbloquear nas Definições.`)) return "Bloqueio cancelado.";
+    const { error } = await supabase.from("blocks").insert({ blocker_id: userId, blocked_id: id });
+    if(error && error.code !== "23505"){ console.error(error); return "Não foi possível bloquear. Tente novamente."; }
+    await reloadBlocks();
+    setBlockVersion(v=>v+1);
+    return null;
+  };
+
   // "me" — objecto derivado do perfil real, na forma que o resto do código espera
   const me = {
     id: session?.user?.id || null,
@@ -5709,7 +6023,6 @@ export default function VetConnect() {
     license: profile?.license || "",
     bio: profile?.bio || "",
     online: true,
-    verified: false,
     rep: 0,
     interests: profile?.interests || [],
   };
@@ -5811,9 +6124,10 @@ export default function VetConnect() {
     {id:"learn",label:t("nav_learn"),icon:ic.book},
     {id:"profile",label:t("nav_profile"),icon:ic.user},
     {id:"settings",label:t("settings"),icon:ic.cog},
+    ...(isAdmin?[{id:"moderation",label:"Moderação",icon:ic.shield}]:[]),
   ];
 
-  const TABS={home:Home,community:Community,learn:Learn,market:Market,clinic:Clinic,profile:Profile,settings:SettingsScreen};
+  const TABS={home:Home,community:Community,learn:Learn,market:Market,clinic:Clinic,profile:Profile,settings:SettingsScreen,moderation:Moderation};
   const ActiveComp=TABS[mainTab]||Home;
   const tabLabel=NAV.find(n=>n.id===mainTab)?.label||MORE_ITEMS.find(n=>n.id===mainTab)?.label||mainTab;
   const [tabLoading, setTabLoading] = useState(false);
@@ -5882,7 +6196,7 @@ export default function VetConnect() {
           </div>
         ))}
         <div style={{height:1,background:"rgba(255,255,255,0.07)",margin:"8px 16px"}}/>
-        {[{id:"profile",label:t("nav_profile"),icon:ic.user},{id:"settings",label:t("settings"),icon:ic.cog}].map(item=>(
+        {MORE_ITEMS.filter(item=>item.id!=="learn").map(item=>(
           <div key={item.id} onClick={()=>{changeTab(item.id);if(isMobile||isTablet)setSidebarOpen(false);}} role="button"
             style={{display:"flex",alignItems:"center",gap:11,padding:"9px 18px",cursor:"pointer",color:mainTab===item.id?"#fff":C.mist,fontSize:13,fontWeight:mainTab===item.id?600:400,transition:"all .15s"}}>
             <Icon d={item.icon} size={17} color={mainTab===item.id?C.tealL:C.mist}/>{item.label}
@@ -5903,6 +6217,7 @@ export default function VetConnect() {
   return (
     <DarkCtx.Provider value={{dark,toggle:()=>setDark(d=>!d)}}>
       <LangCtx.Provider value={{lang,t}}>
+      <ModCtx.Provider value={{isAdmin,blockedIds,blockUser,reloadBlocks}}>
         <div style={{display:"flex",height:"100vh",fontFamily:"'Inter','Segoe UI',sans-serif",background:C.bg,color:C.text,overflow:"hidden"}}>
 
           {!isMobile&&!isTablet&&(
@@ -6004,7 +6319,7 @@ export default function VetConnect() {
               )}
               {tabLoading
                 ? <SkeletonFeed C={C}/>
-                : <ActiveComp C={C} t={t} isMobile={isMobile} setMainTab={changeTab} me={me} profileLoaded={!!profile} onSignOut={signOut} onProfileSaved={()=>refreshProfile(session.user.id)}
+                : <ActiveComp key={blockVersion} C={C} t={t} isMobile={isMobile} setMainTab={changeTab} me={me} profileLoaded={!!profile} onSignOut={signOut} onProfileSaved={()=>refreshProfile(session.user.id)}
                   email={session?.user?.email||""} settings={profile?.settings||{}} directoryVisible={profile?.directory_visible!==false}
                   dark={dark} setDark={setDark} currentLang={currentLang} setLangOpen={setLangOpen}
                   onSettingsSaved={()=>refreshProfile(session.user.id)}/>
@@ -6073,7 +6388,7 @@ export default function VetConnect() {
                 <button onClick={()=>setToast(null)} aria-label="Fechar notificação"
                   style={{background:"none",border:"none",cursor:"pointer",color:C.sub,fontSize:16,lineHeight:1,padding:2}}>✕</button>
                 <button onClick={()=>{
-                  const dest={like:"home",comment:"home",case_comment:"clinic",follow:"home",msg:"community",live:"learn",match:"market",job:"market",ai:"clinic"}[toast.type];
+                  const dest={like:"home",comment:"home",case_comment:"clinic",follow:"home",msg:"community",live:"learn",match:"market",job:"market",ai:"clinic",verification:"settings"}[toast.type];
                   if(dest) setMainTab(dest);
                   setToast(null); setNotifOpen(true);
                 }}
@@ -6085,6 +6400,7 @@ export default function VetConnect() {
           </div>
         )}
 
+      </ModCtx.Provider>
       </LangCtx.Provider>
     </DarkCtx.Provider>
   );
