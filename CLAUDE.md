@@ -12,7 +12,7 @@ src/App.jsx                 — the entire UI (theme, i18n, every tab, Settings,
 src/lib/supabase.js         — Supabase client singleton (anon key)
 api/diagnosis.js            — POST /api/diagnosis (differential diagnosis, 4 providers)
 api/jobs-report.js          — POST /api/jobs-report (job-market report, 4 providers)
-supabase/migrations/0001…0016 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
+supabase/migrations/0001…0018 — schema, RLS, triggers; run manually, in order, in the Supabase SQL editor
 vercel.json / vite.config.js / env.example
 ```
 
@@ -48,7 +48,7 @@ Everything is one file, styled with inline style objects. There is no CSS framew
 
 Two access patterns, and they must not be mixed:
 
-- **AI calls** go through `api/*.js` with secret keys on the server. Never call a provider from the browser.
+- **AI calls** go through `api/*.js` with secret keys on the server. `api/_guard.js` requires a Supabase session and enforces a per-user quota (migration 0018). Never call a provider from the browser.
 - **Supabase** is called directly from the browser with the anon key. All access control lives in RLS. Add the table with its policies in a new migration before you write the query.
 
 Patterns in the schema:
@@ -71,9 +71,7 @@ Patterns in the schema:
 
 Don't assume these are safe, and check them before relying on the surrounding code:
 
-- `/api/diagnosis` and `/api/jobs-report` have **no authentication**, no rate limit, no input-size limit, and `Access-Control-Allow-Origin: *`. Any caller can spend the provider keys. `ALLOWED_ORIGIN` is documented in `env.example` but not read by the code.
-- `conversation_participants_insert` (migration 0005) allows `user_id = auth.uid()` on any conversation. Any authenticated user who knows a conversation UUID can join it and read its history. `meeting_participants` has the same shape, but meetings are public by design.
-- `api/*.js` sends the Gemini key in the URL query string (`?key=`). Move it to the `x-goog-api-key` header.
+- `meeting_participants` lets any user add themselves; meetings are public by design.
 - Settings options that are stored but have no effect yet: email digests and live-event notifications (no sender or reminder job), identity verification (a submission is recorded, but there is no review or "verified" state), and account deletion (a request is recorded, but nothing processes it).
 - Supplier requests (contact, quote, order) and supplier applications are saved, but nothing forwards them to suppliers or reviews them. Approval and status changes happen directly in the database. Approving an application does not publish the supplier, because the catalogue is the static `SUPPLIERS` list.
 - Still mocked in the UI: uploading and downloading catalogues on a supplier page, "Transmitir" / "Agendar" in Learn, meeting "Detalhes", and the meeting room links ("Entrar", "Nova reunião").
